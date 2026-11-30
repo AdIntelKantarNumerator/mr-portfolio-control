@@ -5,7 +5,8 @@
  */
 import PptxGenJS from 'pptxgenjs'
 import type { DeckData, FocusEntity, PlatformSection, SankeyData } from './deck-data'
-import { GPC_GROUP, TROI_NOTE, type GpcMedia } from './media-map'
+import { TROI_NOTE } from './media-map'
+import { catalogName, MEDIA, mediaGroupOf, PREMIUM_MEDIA, rollupNames } from './migration/catalog'
 import { PLATFORM_LABEL } from './types'
 
 const INK = '1F2430'
@@ -70,8 +71,9 @@ export async function buildDeck(d: DeckData): Promise<Buffer> {
   })
   footer(h, d)
 
+  // One media slide for every platform (Scott, 30 November 2026), then each platform's advertisers and categories.
+  if (d.sections.length) mediaSlide(pptx, d)
   for (const s of d.sections) {
-    mediaSlide(pptx, d, s)
     if (s.focus.entities.length) for (const e of s.focus.entities) sankeySlide(pptx, d, s, e)
     // Classic never restricts advertisers or categories (Scott, 20 November 2026): its media slide says it all.
     else if (s.platform !== 'classic') noteSlide(pptx, d, s)
@@ -90,58 +92,81 @@ export async function buildDeck(d: DeckData): Promise<Buffer> {
   return out
 }
 
-function mediaSlide(pptx: PptxGenJS, d: DeckData, s: PlatformSection) {
+/**
+ * One slide for media coverage across every platform they have (Scott, 30 November 2026), at the plan's grouped
+ * level: Linear TV, Magazines and Newspapers rather than each medium in them. Today on the left; what they have in
+ * Insights Studio in the middle (kept, and added in green); what is not carried over on the right. A premium medium
+ * they do not have today (Social, AVOD, Live Streaming Sports) is not added: it is noted, as in the plan.
+ */
+function mediaSlide(pptx: PptxGenJS, d: DeckData) {
   const sl = pptx.addSlide()
-  const name = PLATFORM_LABEL[s.platform]
-  header(sl, `Media coverage: ${name} today → Insights Studio`, name)
-  const cols: Array<{ title: string; color: string; items: string[]; empty: string }> = [
-    { title: 'Stays', color: BRAND2, items: groupMedia(s.media.kept), empty: 'Nothing in common' },
-    { title: 'Drops', color: RED, items: s.media.dropped, empty: 'Nothing drops' },
-    { title: 'Added in Insights Studio', color: GREEN, items: groupMedia(s.media.added), empty: 'Nothing new' },
+  header(sl, 'Media coverage: today → Insights Studio', 'Media')
+  const today = new Map<string, Set<string>>()
+  const kept = new Set<string>()
+  const added = new Set<string>()
+  const dropped = new Map<string, Set<string>>()
+  const note = (m: Map<string, Set<string>>, k: string, p: string) => (m.get(k) ?? m.set(k, new Set()).get(k)!).add(p)
+  for (const s of d.sections) {
+    const p = PLATFORM_LABEL[s.platform]
+    for (const x of s.media.mapping) {
+      const names = x.to.length ? rollupNames(x.to) : [catalogName(x.from) ? mediaGroupOf(catalogName(x.from)!) : x.from]
+      for (const n of names) note(today, n, p)
+    }
+    for (const n of rollupNames(s.media.kept)) kept.add(n)
+    for (const n of rollupNames(s.media.added)) added.add(n)
+    for (const n of s.media.dropped) note(dropped, catalogName(n) ? mediaGroupOf(catalogName(n)!) : n, p)
+  }
+  for (const k of kept) added.delete(k)
+  // Premium media come only to clients who have them today.
+  const premium = MEDIA.filter((m) => PREMIUM_MEDIA.has(m.id)).map((m) => m.name)
+  const withheld = premium.filter((n) => !kept.has(n))
+  for (const n of withheld) added.delete(n)
+  for (const k of kept) dropped.delete(k)
+  const order = (a: string, b: string) => rank(a) - rank(b) || a.localeCompare(b)
+  const multi = d.sections.length > 1
+  const cols: Array<{ title: string; color: string; lines: Array<{ text: string; color?: string; bold?: boolean }>; empty: string }> = [
+    { title: 'Today', color: MUTED, lines: [...today.keys()].sort(order).map((n) => ({ text: multi ? `${n}  (${[...today.get(n)!].join(', ')})` : n })), empty: 'No media today' },
+    {
+      title: 'In Insights Studio',
+      color: BRAND2,
+      lines: [...[...kept].sort(order).map((n) => ({ text: n })), ...[...added].sort(order).map((n) => ({ text: `+ ${n}`, color: GREEN, bold: true }))],
+      empty: 'Nothing',
+    },
+    { title: 'Not carried over', color: RED, lines: [...dropped.keys()].sort(order).map((n) => ({ text: multi ? `${n}  (${[...dropped.get(n)!].join(', ')})` : n })), empty: 'Nothing is lost' },
   ]
   cols.forEach((c, i) => {
     const x = 0.5 + i * 4.15
     sl.addShape('roundRect', { x, y: 1.55, w: 3.95, h: 4.3, fill: { color: 'FFFFFF' }, line: { color: LINE }, rectRadius: 0.06 })
     sl.addShape('rect', { x, y: 1.55, w: 3.95, h: 0.08, fill: { color: c.color } })
     sl.addText(c.title, { x: x + 0.2, y: 1.7, w: 3.6, h: 0.45, fontFace: FONT, fontSize: 16, bold: true, color: c.color })
-    sl.addText(c.items.length ? c.items.map((t) => ({ text: t, options: { breakLine: true } })) : c.empty, {
+    sl.addText(c.lines.length ? c.lines.map((l) => ({ text: l.text, options: { breakLine: true, color: l.color ?? INK, bold: l.bold ?? false } })) : c.empty, {
       x: x + 0.2,
       y: 2.2,
       w: 3.6,
       h: 3.5,
       fontFace: FONT,
       fontSize: 13,
-      color: c.items.length ? INK : MUTED,
+      color: c.lines.length ? INK : MUTED,
       valign: 'top',
       paraSpaceAfter: 5,
       fit: 'shrink',
     })
   })
   const notes: string[] = []
-  if (s.media.hasDigital) notes.push(TROI_NOTE.text)
-  if (!s.media.restricted) notes.push(`${name} does not restrict media for ${s.accounts.length === 1 ? 'this account' : 'these accounts'}: compared against everything ${name} collects.`)
-  if (s.media.unknown.length) notes.push(`Not mapped: ${s.media.unknown.join(', ')}.`)
-  notes.push(`Accounts: ${s.accounts.slice(0, 6).map((a) => a.name).join(', ')}${s.accounts.length > 6 ? ` and ${s.accounts.length - 6} more` : ''}.`)
-  sl.addText(notes.map((t) => ({ text: t, options: { bullet: true, breakLine: true } })), {
-    x: 0.5,
-    y: 6.0,
-    w: 12.3,
-    h: 1.0,
-    fontFace: FONT,
-    fontSize: 11,
-    color: MUTED,
-    valign: 'top',
-    fit: 'shrink',
-  })
+  if (withheld.length) notes.push(`${withheld.join(', ')} ${withheld.length === 1 ? 'is' : 'are'} premium: included only for clients who have ${withheld.length === 1 ? 'it' : 'them'} today.`)
+  if (d.sections.some((s) => s.media.hasDigital)) notes.push(TROI_NOTE.text)
+  const open = d.sections.filter((s) => !s.media.restricted).map((s) => PLATFORM_LABEL[s.platform])
+  if (open.length) notes.push(`${open.join(' and ')} ${open.length === 1 ? 'does' : 'do'} not restrict media for them: compared against everything ${open.length === 1 ? 'it collects' : 'they collect'}.`)
+  sl.addText(notes.map((t) => ({ text: t, options: { bullet: true, breakLine: true } })), { x: 0.5, y: 6.0, w: 12.3, h: 1.0, fontFace: FONT, fontSize: 11, color: MUTED, valign: 'top', fit: 'shrink' })
   footer(sl, d)
 }
 
-/** GPC media as "TV: Network TV, Cable TV" lines. */
-function groupMedia(media: GpcMedia[]): string[] {
-  const g = new Map<string, string[]>()
-  for (const m of media) (g.get(GPC_GROUP[m]) ?? g.set(GPC_GROUP[m], []).get(GPC_GROUP[m])!).push(m)
-  return [...g].map(([k, v]) => `${k}: ${v.join(', ')}`)
+/** Media in the order the plan lists them: Linear TV first, then digital, streaming, print; anything else after. */
+function rank(name: string): number {
+  const i = MEDIA_ORDER.indexOf(name)
+  return i < 0 ? 1000 : i
 }
+const MEDIA_ORDER = rollupNames(MEDIA.map((m) => m.name))
 
 function noteSlide(pptx: PptxGenJS, d: DeckData, s: PlatformSection) {
   const sl = pptx.addSlide()
