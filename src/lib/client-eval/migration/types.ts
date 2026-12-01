@@ -8,7 +8,7 @@ import type { Platform } from '../types'
 import type { SearchAlert, Tier } from '../tier-labels'
 import type { AccountType, CountryCode, Role, SetKey } from './catalog'
 
-export const PLAN_VERSION = 3
+export const PLAN_VERSION = 4
 
 /** A choice and why it was made. */
 export interface Reasoned<T> {
@@ -67,10 +67,12 @@ export interface PlanUser {
 export interface PlanWorkspaceItem {
   entityType: number
   name: string
-  /** Where it came from: platform, the legacy list and id. */
-  legacy: { platform: Platform; list: string; id: string }
+  /** Where it came from: platform, the legacy list and id; "edit" for one added in review (edits.ts). */
+  legacy: { platform: Platform | 'edit'; list: string; id: string }
   /** The Insights Studio (GPC) id, when it could be matched; null otherwise. */
   gpc: { id: string; name: string; how: string; guess?: boolean } | null
+  /** Added in review (edits.ts). */
+  added?: boolean
 }
 
 export interface PlanWorkspace {
@@ -81,6 +83,8 @@ export interface PlanWorkspace {
   users: string[]
   sets: Array<{ set: SetKey; items: PlanWorkspaceItem[]; more: number }>
   why: string
+  /** "Don't migrate", set in review (edits.ts). */
+  skip?: boolean
 }
 
 /**
@@ -120,12 +124,20 @@ export interface PlanReport {
   name: string
   type: string
   lastUsed: string | null
+  /** 360's key, "mnemonic:reportset_id". */
+  id?: string
+  /** The Insights Studio phase it can migrate in (report-phases.ts); absent before 1 December 2026 or when unread. */
+  phase?: 1 | 2 | 3 | 4
+  /** What sets the phase, fields the sheet does not name, and media that arrive later. */
+  phaseWhy?: { because: string[]; unknown: string[]; laterMedia: string[] }
 }
 
 export interface PlanImpact {
   media: Array<{ platform: Platform; change: MediaChange }>
   gains: string[]
   losses: string[]
+  /** Lost today only because Insights Studio does not have it yet (1 December 2026); older plans keep these in losses. */
+  comingSoon?: string[]
   /** What Insights Studio V1 cannot express that they have today. */
   notInV1: string[]
 }

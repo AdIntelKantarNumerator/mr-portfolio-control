@@ -28,6 +28,8 @@
     "load:classic": "tsx scripts/load-classic.ts",
     "load:offline": "tsx scripts/load-offline-reports.ts",
     "load:migration-list": "tsx scripts/load-migration-list.ts",
+    "load:salesforce": "tsx scripts/load-salesforce.ts",
+    "load:classic-lists": "tsx scripts/load-classic-lists.ts",
     "load:360": "tsx scripts/load-360.ts",
     "load:client-eval": "tsx scripts/load-client-eval.ts",
     "dictionary:snapshot": "tsx scripts/dictionary-snapshot.ts"

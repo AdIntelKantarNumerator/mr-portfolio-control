@@ -274,7 +274,8 @@ const TEAM_AGENCY = new RegExp(
 )
 
 export interface Override {
-  kind: 'merge' | 'split'
+  /** merge: join with_member's client. split: stand alone. move: leave its client and join with_member's (1 December 2026). */
+  kind: 'merge' | 'split' | 'move'
   member: string
   withMember: string | null
 }
@@ -293,7 +294,8 @@ export function cluster(keys: string[], auto: Link[], judgments: Map<string, { s
   // The latest override for a member wins: a split after a merge undoes it, and the other way round.
   const last = new Map<string, Override>()
   for (const o of overrides) if (known.has(o.member)) last.set(o.member, o)
-  const alone = new Set([...last.values()].filter((o) => o.kind === 'split').map((o) => o.member))
+  // A moved account leaves its own client's automatic links, like a split, then joins its new client.
+  const alone = new Set([...last.values()].filter((o) => o.kind === 'split' || o.kind === 'move').map((o) => o.member))
 
   const parent = new Map(keys.map((k) => [k, k]))
   const find = (k: string): string => {
@@ -320,7 +322,7 @@ export function cluster(keys: string[], auto: Link[], judgments: Map<string, { s
     const j = judgments.get(`${q.a}|${q.b}`)
     if (j?.same && !alone.has(q.a) && !alone.has(q.b)) join({ a: q.a, b: q.b, kind: 'model', why: j.why ? `Model: ${j.why}` : `Model: same client (${q.why})` })
   }
-  for (const o of last.values()) if (o.kind === 'merge' && o.withMember) join({ a: o.member, b: o.withMember, kind: 'merge', why: 'Merged by hand' })
+  for (const o of last.values()) if ((o.kind === 'merge' || o.kind === 'move') && o.withMember) join({ a: o.member, b: o.withMember, kind: 'merge', why: o.kind === 'move' ? 'Moved here by hand' : 'Merged by hand' })
 
   const groups = new Map<string, string[]>()
   for (const k of keys) (groups.get(find(k)) ?? groups.set(find(k), []).get(find(k))!).push(k)

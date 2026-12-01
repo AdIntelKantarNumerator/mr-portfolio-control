@@ -10,7 +10,7 @@
  *   - one organization per client; sub-accounts where user sets serve different brands or purposes;
  *   - coverage: every medium except premium ones (Live Streaming Sports, National Newspapers), which
  *     only clients who have them today keep; no country beyond the US unless they have it today;
- *   - users: active, with a login in the last 12 months (Magnifier's logins start in September 2026,
+ *   - users: active, with a login in the last 6 months (12 before 1 December 2026) (Magnifier's logins start in September 2026,
  *     so its active users count as recent);
  *   - legacy ids become Insights Studio ids the way Taxonomy Comparison follows them (dbxFlows, summed: dbxAdvertiserSummary, dbxCategorySummary).
  *
@@ -21,8 +21,10 @@
 import { createHash } from 'node:crypto'
 import { and, eq, gte, inArray, sql } from 'drizzle-orm'
 import type { Database } from '@/db/client'
-import { ceAccounts, ceClients, ceOfflineReports, ceUsers } from '@/db/schema'
-import { chunks, q360, reportsForUsers } from '@/lib/import360/source'
+import { ceAccounts, ceClassicLists, ceClients, ceOfflineReports, ceUsers } from '@/db/schema'
+import { chunks, q360, reportsForUsers, specsFor } from '@/lib/import360/source'
+import { describe as describe360 } from '@/lib/import360/decode'
+import { reportPhase } from './report-phases'
 import { completeJson } from '@/lib/llm'
 import { dbxAdvertiserSummary, dbxCategorySummary, dbxGpcNameMatches, dbxMergedEntities, dbxTaxonomyTree, dbxVx2CategoryShares } from '@/lib/taxonomy-dbx'
 import { MONTHS } from '@/lib/taxonomy-rules'
@@ -48,6 +50,12 @@ import { PLAN_VERSION, type MigrationPlan, type PlanAccount, type PlanListInfo, 
 export type PlanProgress = (step: string) => Promise<void> | void
 
 const RECENT_MONTHS = 12
+/** A Classic account list's advertisers shown in its workspace; the rest are counted. */
+const CLASSIC_LIST_ITEMS = 200
+/** At most this many reports' specs are read to phase them. */
+const REPORT_SPECS_MAX = 2000
+/** Users are proposed when they logged in within 6 months (Scott, 1 December 2026; 12 before). Accounts stay 12. */
+const USER_MONTHS = 6
 const MAX_ITEMS = 200
 const MAP_ADVERTISERS = 2000
 const MAP_CATEGORIES = 100
@@ -142,7 +150,13 @@ export async function inputsHash(d: Database, clientId: string): Promise<string 
   const h = createHash('sha1').update(`v${PLAN_VERSION}|rules ${RULES_AS_OF}|${c.name}|${members.join(',')}`)
   // The Migration Account List rows behind it: a new copy of the sheet that changes them rebuilds the plan.
   for (const r of await listRowsFor(d, members)) h.update(`|list:${r.sfdcId}:${JSON.stringify(r.account)}:${r.members.join(',')}`)
+  const classicIds = members.map(parseMember).filter((m) => m?.platform === 'classic').map((m) => m!.accountId)
+  if (classicIds.length)
+    for (const part of chunks(classicIds, 500))
+      for (const l of await d.select({ id: ceClassicLists.listId, edited: ceClassicLists.edited, n: ceClassicLists.items }).from(ceClassicLists).where(inArray(ceClassicLists.accountId, part)).orderBy(ceClassicLists.listId))
+        h.update(`|list ${l.id}:${l.edited}:${l.n}`)
   const cutoff = monthsAgo(RECENT_MONTHS)
+  const userCutoff = monthsAgo(USER_MONTHS)
   for (const p of PLATFORMS) {
     const ids = members.map(parseMember).filter((m) => m?.platform === p).map((m) => m!.accountId)
     if (!ids.length) continue
@@ -150,7 +164,7 @@ export async function inputsHash(d: Database, clientId: string): Promise<string 
       for (const a of await d.select({ id: ceAccounts.accountId, active: ceAccounts.active, ent: ceAccounts.entitlements }).from(ceAccounts).where(and(eq(ceAccounts.platform, p), inArray(ceAccounts.accountId, part))).orderBy(ceAccounts.accountId))
         h.update(`|${p}:${a.id}:${a.active}:${JSON.stringify(a.ent)}`)
       for (const u of await d.select({ id: ceUsers.userId, active: ceUsers.active, seen: ceUsers.lastSeen }).from(ceUsers).where(and(eq(ceUsers.platform, p), inArray(ceUsers.accountId, part))).orderBy(ceUsers.userId))
-        h.update(`|${u.id}:${u.active}:${(u.seen ?? '') >= cutoff}`)
+        h.update(`|${u.id}:${u.active}:${(u.seen ?? '') >= cutoff}:${(u.seen ?? '') >= userCutoff}`)
     }
   }
   return h.digest('hex')
@@ -609,7 +623,7 @@ function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number
 // ------------------------------------------------------------------ users
 
 function usersPlan(people: PersonRow[], accounts: PlanAccount[], now: Date): PlanUser[] {
-  const cutoff = monthsAgo(RECENT_MONTHS, now)
+  const cutoff = monthsAgo(USER_MONTHS, now)
   const accountOf = new Map<string, string>()
   for (const a of accounts) for (const f of a.from) accountOf.set(f.key, a.key)
   const out: PlanUser[] = []
@@ -1173,6 +1187,44 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
     }
   }
 
+  // Classic users' account lists (ce_classic_lists, loaded from a laptop; Scott, 1 December 2026): each becomes a
+  // workspace of the advertisers its companies roll up to, matched by name to GPC parent companies.
+  let classicLists = 0
+  const classicOwner = new Map<string, PlanUser>()
+  for (const u of created) for (const l of people.find((p) => p.key === u.key)?.accounts ?? []) if (l.platform === 'classic') classicOwner.set(`${l.accountId}|${l.userId}`, u)
+  if (classicOwner.size) {
+    try {
+      const accountIds = [...new Set([...classicOwner.keys()].map((k) => k.split('|')[0]!))]
+      const lists = await d.select().from(ceClassicLists).where(inArray(ceClassicLists.accountId, accountIds))
+      for (const l of lists) {
+        const u = classicOwner.get(`${l.accountId}|${l.userId}`)
+        if (!u?.account || l.tooBroad) continue
+        const top = l.top as Array<{ id: string; name: string; brands: number; gpc?: { id: string; name: string } }>
+        const items: PlanWorkspaceItem[] = top.slice(0, CLASSIC_LIST_ITEMS).map((t) => ({
+          entityType: 102,
+          name: t.name,
+          legacy: { platform: 'classic', list: l.name, id: t.id },
+          gpc: t.gpc ? { id: t.gpc.id, name: t.gpc.name, how: `Matched by name to a GPC parent company; ${t.brands} of the list's companies roll up to it`, guess: true } : null,
+        }))
+        if (!items.length) continue
+        addWs(
+          u.account,
+          [{ set: 'advertisers', items, more: Math.max(0, l.advertisers - items.length) }],
+          u,
+          `Classic account list "${l.name}"`,
+          `Their Classic account list "${l.name}"${l.edited ? `, edited ${l.edited}` : ''}: ${l.items} companies, rolled up to ${l.advertisers} advertisers. Classic lists name brands and products; the workspace follows their parent companies in Insights Studio.`,
+          l.name,
+          true,
+        )
+        classicLists++
+      }
+      const broad = lists.filter((l) => l.tooBroad && classicOwner.has(`${l.accountId}|${l.userId}`))
+      if (broad.length) notes.push(`${broad.length} Classic account ${broad.length === 1 ? 'list is' : 'lists are'} too broad to be a workspace (over 5,000 companies): ${broad.slice(0, 5).map((l) => `"${l.name}"`).join(', ')}${broad.length > 5 ? '…' : ''}.`)
+    } catch (err) {
+      notes.push(`Classic account lists could not be read: ${(err as Error).message}`.slice(0, 200))
+    }
+  }
+
   // Magnifier saved searches in tiers 1 and 2 become Insights Studio saved views, one per owner, for the users created
   // (search-tiers.ts; Scott, 1 December 2026). Those with an alert running on schedule are also recreated as alerts.
   const savedViews: PlanSavedView[] = []
@@ -1243,9 +1295,26 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
       for (const [usr, list] of mine) {
         const u = usrOf.get(usr)
         if (!u) continue
-        for (const r of list) reports.push({ key: `R${reports.length + 1}`, user: u.key, account: u.account, name: r.name, type: r.type, lastUsed: r.lastUsed })
+        for (const r of list) reports.push({ key: `R${reports.length + 1}`, user: u.key, account: u.account, name: r.name, type: r.type, lastUsed: r.lastUsed, id: r.key })
       }
       reports.sort((x, y) => (y.lastUsed ?? '').localeCompare(x.lastUsed ?? ''))
+      // The phase each can migrate in, from its spec and the report-builder sheet (Scott, 1 December 2026).
+      if (reports.length) {
+        try {
+          await progress('Phasing 360 reports')
+          const { specs, look } = await within(FOLLOW_LIMIT, 'Reading 360 report specs', () => specsFor(reports.slice(0, REPORT_SPECS_MAX).map((r) => r.id!)))
+          for (const r of reports) {
+            const spec = specs.get(r.id!.toLowerCase())
+            if (!spec) continue
+            const ph = reportPhase(describe360(spec, look), look.type)
+            r.phase = ph.phase
+            r.phaseWhy = { because: ph.because, unknown: ph.unknown, laterMedia: ph.laterMedia }
+          }
+          if (reports.length > REPORT_SPECS_MAX) notes.push(`Only the ${REPORT_SPECS_MAX} most recently used 360 reports were phased.`)
+        } catch (err) {
+          notes.push(`360 reports could not be phased: ${(err as Error).message}`.slice(0, 200))
+        }
+      }
     } catch (err) {
       notes.push(`360 reports could not be read: ${(err as Error).message}`.slice(0, 200))
     }
@@ -1304,6 +1373,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   }
   const gains: string[] = []
   const losses: string[] = []
+  const comingSoon: string[] = []
   const notInV1: string[] = []
   // Every medium new to them, all listed, TV, magazines and newspapers each as one (Scott, 24 November 2026).
   const added = rollupMedia(accounts.flatMap((a) => a.coverage.media))
@@ -1321,7 +1391,8 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
     const offeredToo = x.change.dropped.map(catalogName).filter((n): n is string => !!n)
     const gone = x.change.dropped.filter((d) => !catalogName(d))
     x.change.dropped = gone
-    if (gone.length) losses.push(`${PLATFORM_LABEL[x.platform]}: ${gone.join(', ')} not in Insights Studio yet.`)
+    // Not lost for good: Insights Studio is to have them (Scott, 1 December 2026: "Coming soon", not a loss).
+    if (gone.length) comingSoon.push(`${PLATFORM_LABEL[x.platform]}: ${gone.join(', ')} not in Insights Studio yet.`)
     // Shown rolled up: Linear TV, Magazines, Newspapers. A group they keep is not also "added", and a premium medium
     // they do not get is never "added" (Tinuiti, 25 November 2026: AVOD and Social showed as added here).
     type Names = typeof x.change.kept
@@ -1340,12 +1411,17 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   const checklist: string[] = []
   if (accounts.length > 1) checklist.push(`Confirm the split into ${accounts.length} Insights Studio accounts.`)
   const skipped = users.filter((u) => !u.create.value && u.logins.some((l) => l.active))
-  if (skipped.length) checklist.push(`${skipped.length} active ${skipped.length === 1 ? 'user has' : 'users have'} not logged in for ${RECENT_MONTHS} months and ${skipped.length === 1 ? 'is' : 'are'} not proposed; confirm before migrating.`)
+  if (skipped.length) checklist.push(`${skipped.length} active ${skipped.length === 1 ? 'user has' : 'users have'} not logged in for ${USER_MONTHS} months and ${skipped.length === 1 ? 'is' : 'are'} not proposed; confirm before migrating.`)
   const unmatched = workspaces.reduce((s, w) => s + w.sets.reduce((t, x) => t + x.items.filter((i) => !i.gpc && x.set !== 'markets').length, 0), 0)
   if (unmatched) checklist.push(`${unmatched} workspace items are not matched to Insights Studio ids yet (${opts.depth === 'light' ? 'this is a light plan, so advertisers and categories were not followed' : 'no recent spend to follow and no convincing match by name'}).`)
   const guesses = workspaces.reduce((s, w) => s + w.sets.reduce((t, x) => t + x.items.filter((i) => i.gpc?.guess).length, 0), 0)
   if (guesses) checklist.push(`${guesses} workspace items were matched by name as a best guess (marked); check them.`)
-  if (legacy.some((a) => a.platform === 'classic')) checklist.push("Classic users' own lists (properties, competitive sets, categories) are not read yet, so their workspaces are not proposed.")
+  if (legacy.some((a) => a.platform === 'classic'))
+    checklist.push(
+      classicLists
+        ? `${classicLists} Classic account ${classicLists === 1 ? 'list becomes a workspace' : 'lists become workspaces'}, rolled up to parent companies and matched to Insights Studio by name: check the matches.`
+        : "No Classic account lists to carry over (none edited since 2025, or the lists are not loaded: npm run load:classic-lists).",
+    )
   if (accounts.some((a) => a.packages.some((p) => p.key === 'ratings_us_linear_tv'))) checklist.push('Set up ratings scope (books and markets) outside Insights Studio V1.')
   if (savedViews.length) checklist.push(`Recreate ${savedViews.length} Magnifier saved ${savedViews.length === 1 ? 'search' : 'searches'} as Insights Studio saved views, one per owner; their filters need Insights Studio ids.`)
   const alertViews = savedViews.filter(migratesAsAlert).length
@@ -1410,7 +1486,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
     savedViews,
     searchesLeft,
     reports,
-    impact: { media, gains, losses, notInV1 },
+    impact: { media, gains, losses, comingSoon, notInV1 },
     checklist,
     review: { verdict: 'check', issues: [], model: splitModel },
     deckFocus,

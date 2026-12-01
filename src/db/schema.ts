@@ -2713,6 +2713,98 @@ export const ceMigrationList = pgTable('ce_migration_list', {
 })
 
 /**
+ * Edits made to a Migration Plan on the page (Scott, 1 December 2026): one row per thing edited (an account's media
+ * or package, the accounts' grouping, a user's "create", a workspace), applied over the built plan when it is read
+ * (migration/edits.ts), so a rebuild keeps them and "revert" deletes the row. Keyed by client.
+ */
+export const cePlanEdits = pgTable(
+  'ce_plan_edits',
+  {
+    id: serial('id').primaryKey(),
+    clientId: text('client_id').notNull(),
+    /** media | package | accounts | user | workspace */
+    kind: text('kind').notNull(),
+    /** The plan account, user or workspace key; "*" for the accounts' grouping. */
+    target: text('target').notNull(),
+    value: jsonb('value').notNull(),
+    by: text('by'),
+    byName: text('by_name'),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('ce_plan_edits_target_idx').on(t.clientId, t.kind, t.target)],
+)
+
+/** "Reviewed & Approved" on a plan's Client Setup or Pre-configuration, and what the build steps reported. */
+export const cePlanReviews = pgTable(
+  'ce_plan_reviews',
+  {
+    id: serial('id').primaryKey(),
+    clientId: text('client_id').notNull(),
+    /** setup | preconfig */
+    section: text('section').notNull(),
+    /** approved | built | failed */
+    status: text('status').notNull(),
+    by: text('by'),
+    byName: text('by_name'),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    detail: jsonb('detail').notNull().default({}),
+  },
+  (t) => [index('ce_plan_reviews_client_idx').on(t.clientId, t.section)],
+)
+
+/**
+ * Salesforce accounts behind the clients: commercial owner, CSM, segment, line of business, ARR (Scott, 1 December
+ * 2026). Loaded from a laptop (scripts/load-salesforce.ts). source says which org: sandbox data never goes to the
+ * deployed app.
+ */
+export const ceSfAccounts = pgTable('ce_sf_accounts', {
+  sfdcId: text('sfdc_id').primaryKey(),
+  name: text('name').notNull(),
+  owner: text('owner'),
+  csm: text('csm'),
+  segment: text('segment'),
+  ceSegment: text('ce_segment'),
+  lineOfBusiness: text('line_of_business'),
+  arr: doublePrecision('arr'),
+  tier: text('tier'),
+  /** 360 license group id. */
+  vx1: text('vx1'),
+  /** Magnifier account code. */
+  vx2: text('vx2'),
+  /** Client Evaluation accounts, "platform:id". */
+  members: jsonb('members').notNull().default([]),
+  how: text('how'),
+  /** sandbox | production */
+  source: text('source').notNull(),
+  loadedAt: timestamp('loaded_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
+ * MediaRadar Classic users' account lists (magradar_public.user_customBrandList), rolled up to their top companies
+ * (Scott, 1 December 2026): they become workspaces. Loaded from a laptop (scripts/load-classic-lists.ts).
+ */
+export const ceClassicLists = pgTable(
+  'ce_classic_lists',
+  {
+    listId: text('list_id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    userId: text('user_id').notNull(),
+    name: text('name').notNull(),
+    edited: date('edited'),
+    /** Companies on the list, as Classic holds it (brands and products). */
+    items: integer('items').notNull(),
+    /** Top companies they roll up to. */
+    advertisers: integer('advertisers').notNull(),
+    /** The top companies, most brands first, with the GPC parent each name-matched: [{ id, name, brands, gpc? }]. */
+    top: jsonb('top').notNull().default([]),
+    /** Too many companies to be a focus (a "whole market" list): not made a workspace. */
+    tooBroad: boolean('too_broad').notNull().default(false),
+    loadedAt: timestamp('loaded_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('ce_classic_lists_user_idx').on(t.accountId, t.userId)],
+)
+
+/**
  * Every Magnifier saved search of an account in the snapshot, with its migration tier (Scott, 1 December 2026; the
  * "Magnifier Saved Searches and Alerts - Migration Analysis" sheet) and its alerts: lib/client-eval/search-tiers.ts.
  * Rewritten on each Magnifier refresh. Tiers 1 and 2 migrate, per owner.

@@ -344,6 +344,32 @@ export async function reportsForUsers(usrIds: number[]): Promise<Map<number, Arr
   return out
 }
 
+/**
+ * Many reports' specs at once ("mnemonic:reportset_id" keys, as reportsForUsers gives them), with one name lookup
+ * covering their media picks: for phasing a plan's reports (migration/report-phases.ts).
+ */
+export async function specsFor(keys: string[]): Promise<{ specs: Map<string, Raw360Spec>; look: Lookup }> {
+  const ix = await clientIndex()
+  const real = new Map([...new Set(ix.counts.map((c) => c.p))].map((p) => [p.toLowerCase(), p]))
+  const byClient = new Map<string, number[]>()
+  for (const k of keys) {
+    const m = /^([A-Za-z0-9_]+):(\d{1,12})$/.exec(k)
+    const p = m ? real.get(m[1]!.toLowerCase()) : undefined
+    if (p) (byClient.get(p) ?? byClient.set(p, []).get(p)!).push(Number(m![2]))
+  }
+  const specs = new Map<string, Raw360Spec>()
+  for (const [p, ids] of byClient)
+    for (const part of chunks(ids, 400)) {
+      const sqls = partsSql(new Map([[p, part]]))
+      const [cols, opts, sels, titles] = await Promise.all([q360(sqls.cols), q360(sqls.opts), q360(sqls.sels), q360(sqls.titles)])
+      for (const [k, v] of assembleSpecs({ cols, opts, sels, titles }).specs) specs.set(k, v)
+    }
+  // Names only for the media picks: the phase needs nothing else named.
+  const sel = [...specs.values()].flatMap((s) => s.sel.filter((x) => x.e === 300 || x.e === 301))
+  const look = await liveLookup({ rpttype: null, title: null, cols: [], opts: [], sel })
+  return { specs, look }
+}
+
 /** One report, read live: its head, owner and spec. The key is "mnemonic:reportset_id", as the snapshot keys it. */
 export async function liveReport(key: string): Promise<{ name: string; client: string; user: string; mnemonic: string; usrId: number; lastUsed: Date | null; spec: Raw360Spec }> {
   const m = /^([A-Za-z0-9_]+):(\d{1,12})$/.exec(key)

@@ -3,6 +3,7 @@
  * support to edit and pass on. Word rather than PDF: it is a working document.
  */
 import { Document, HeadingLevel, Packer, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType } from 'docx'
+import { impactLists } from './impact'
 import { PLATFORM_LABEL } from '../types'
 import { ACCOUNT_TYPE_LABEL, ENTITY_TYPE, rollupMedia, SET_LABEL } from './catalog'
 import type { MigrationPlan } from './types'
@@ -99,9 +100,14 @@ export async function planDocx(plan: MigrationPlan): Promise<Buffer> {
     out.push(p('What they gain', { bold: true }))
     for (const g of plan.impact.gains) out.push(bullet(g))
   }
-  if (plan.impact.losses.length) {
+  const { losses, comingSoon } = impactLists(plan.impact)
+  if (losses.length) {
     out.push(p('What they lose', { bold: true }))
-    for (const g of plan.impact.losses) out.push(bullet(g))
+    for (const g of losses) out.push(bullet(g))
+  }
+  if (comingSoon.length) {
+    out.push(p('Coming soon to Insights Studio', { bold: true }))
+    for (const g of comingSoon) out.push(bullet(g))
   }
   if (plan.impact.notInV1.length) {
     out.push(p('Not in Insights Studio V1', { bold: true }))
@@ -134,7 +140,7 @@ export async function planDocx(plan: MigrationPlan): Promise<Buffer> {
   out.push(h(`Workspaces (${plan.workspaces.length})`, HeadingLevel.HEADING_1))
   const userName = new Map(plan.users.map((u) => [u.key, u.name]))
   for (const w of plan.workspaces) {
-    out.push(h(w.name, HeadingLevel.HEADING_2))
+    out.push(h(`${w.name}${w.skip ? ' (not migrated)' : ''}`, HeadingLevel.HEADING_2))
     out.push(p(`${accountName.get(w.account) ?? ''} · ${w.source}. ${w.why}`))
     out.push(p(`For: ${w.users.map((k) => userName.get(k) ?? k).slice(0, 30).join(', ')}${w.users.length > 30 ? ` and ${w.users.length - 30} more` : ''}`))
     for (const s of w.sets) {
@@ -142,7 +148,7 @@ export async function planDocx(plan: MigrationPlan): Promise<Buffer> {
       out.push(
         table(
           ['Today', 'Type', 'In Insights Studio'],
-          s.items.slice(0, MAX_ITEMS_DOC).map((i) => [`${i.name} (${PLATFORM_LABEL[i.legacy.platform]}, ${i.legacy.list})`, ENTITY_TYPE[i.entityType] ?? String(i.entityType), i.gpc ? `${i.gpc.name} (#${i.gpc.id})${i.gpc.guess ? ' - best guess by name' : ''}` : 'Not matched yet']),
+          s.items.slice(0, MAX_ITEMS_DOC).map((i) => [i.legacy.platform === 'edit' ? `${i.name} (${i.legacy.list})` : `${i.name} (${PLATFORM_LABEL[i.legacy.platform]}, ${i.legacy.list})`, ENTITY_TYPE[i.entityType] ?? String(i.entityType), i.gpc ? `${i.gpc.name} (#${i.gpc.id})${i.gpc.guess ? ' - best guess by name' : ''}` : 'Not matched yet']),
         ),
       )
       if (s.items.length + s.more > MAX_ITEMS_DOC) out.push(p(`And ${s.items.length + s.more - MAX_ITEMS_DOC} more.`, { italics: true }))
@@ -182,7 +188,7 @@ export async function planDocx(plan: MigrationPlan): Promise<Buffer> {
   if (reports.length) {
     out.push(h(`Reports (${reports.length})`, HeadingLevel.HEADING_1))
     out.push(p("360 reports used in 2026. They migrate once Insights Studio has its report builder, which does not exist yet."))
-    out.push(table(['Report', 'Type', 'Person', 'Last used'], reports.map((r) => [r.name, r.type, userName.get(r.user) ?? r.user, r.lastUsed ?? ''])))
+    out.push(table(['Report', 'Type', 'Phase', 'Person', 'Last used'], reports.map((r) => [r.name, r.type, r.phase ? `Phase ${r.phase}${r.phaseWhy?.unknown.length ? ' (check)' : ''}` : '', userName.get(r.user) ?? r.user, r.lastUsed ?? ''])))
   }
 
   out.push(h('Checklist', HeadingLevel.HEADING_1))

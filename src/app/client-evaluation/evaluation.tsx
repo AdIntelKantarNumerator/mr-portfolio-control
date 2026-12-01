@@ -12,9 +12,13 @@ import type { ReadableRel } from '@/lib/client-eval/rel'
 import type { ProfileSummary } from '@/lib/client-eval/profiles'
 import type { UsageClient } from '@/lib/client-eval/ratings-usage'
 import type { InactiveAccount } from '@/lib/client-eval/inactive'
-import { ACCOUNT_TYPE_LABEL, ENTITY_TYPE, rollupMedia, rollupNames, SET_LABEL } from '@/lib/client-eval/migration/catalog'
+import { ACCOUNT_TYPE_LABEL, COUNTRIES, ENTITY_TYPE, MEDIA, mediaGroupOf, PACKAGES, rollupMedia, rollupNames, SET_LABEL, type CountryCode, type SetKey } from '@/lib/client-eval/migration/catalog'
+import { itemKey, type AccountsEdit, type AddedItem, type EditKind, type EditMark, type PlanEdit, type WorkspaceEdit } from '@/lib/client-eval/migration/edits'
+import type { GpcHit } from '@/lib/client-eval/migration/gpc-search'
+import { impactLists } from '@/lib/client-eval/migration/impact'
+import type { SfAccount } from '@/lib/client-eval/salesforce'
 import { accountPlanId } from '@/lib/client-eval/migration/mode'
-import type { MigrationPlan, PlanSavedView } from '@/lib/client-eval/migration/types'
+import type { MigrationPlan, PlanAccount, PlanSavedView, PlanUser, PlanWorkspace } from '@/lib/client-eval/migration/types'
 import { migratesAsAlert, TIER_LABEL, TIER_SHORT, type SearchAlert, type Tier } from '@/lib/client-eval/tier-labels'
 import { csvField } from '@/lib/client-eval/csv'
 import type { ClientRow, PersonRow, SourceInfo } from '@/lib/client-eval/store'
@@ -233,6 +237,8 @@ type Popup =
   | { kind: 'profiles'; usrId: number; who: string }
   | { kind: 'report'; key: string }
   | { kind: 'merge'; client: ClientRow }
+  | { kind: 'group'; ids: string[]; names: string[] }
+  | { kind: 'move'; member: { key: string; name: string }; from: ClientRow }
   | { kind: 'ratings' }
   | { kind: 'inactive' }
   | { kind: 'plan'; subject: PlanSubject }
@@ -362,6 +368,11 @@ export function ClientEvaluation({ contact }: { contact: string }) {
           </button>
         ) : null}
         <ExportPicked picked={picked} onClear={() => setPicked(new Map())} />
+        {picked.size ? (
+          <button type="button" className="btn ce-sm" onClick={() => push({ kind: 'group', ids: [...picked.keys()], names: [...picked.values()] })} title="Put every account of the ticked clients under one client (e.g. every Sinclair client under the main Sinclair). Kept through refreshes.">
+            Group under…
+          </button>
+        ) : null}
       </div>
       {error ? <p className="mr-said mr-bad">{error}</p> : null}
 
@@ -397,6 +408,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
                       {!c.active ? ' · inactive' : ''}
                       {c.internal ? ' · internal' : ''}
                     </div>
+                    <SfLine sf={c.salesforce} />
                     {c.holding ? (
                       <span className="ce-muted ce-sm" title="A holding company: each account has its own Migration Plan, under the client's accounts">
                         Plans per account
@@ -481,6 +493,9 @@ export function ClientEvaluation({ contact }: { contact: string }) {
                               <button type="button" className="btn ce-sm" onClick={() => push({ kind: 'account', key: m.key })}>
                                 Entitlements
                               </button>
+                              <button type="button" className="btn ce-sm" onClick={() => push({ kind: 'move', member: { key: m.key, name: m.name }, from: c })} title="Move this account to another client. Kept through refreshes.">
+                                Move to…
+                              </button>
                               {c.members.length > 1 ? (
                                 <button type="button" className="btn ce-sm" onClick={() => void split(m.key)} title="Take this account out of this client. Kept through refreshes.">
                                   Split out
@@ -531,14 +546,46 @@ export function ClientEvaluation({ contact }: { contact: string }) {
       {top?.kind === 'reports' ? <ReportsPopup usrId={top.usrId} who={top.who} onClose={pop} onReport={(key) => push({ kind: 'report', key })} /> : null}
       {top?.kind === 'report' ? <ReportPopup k={top.key} onClose={pop} /> : null}
       {top?.kind === 'merge' ? (
-        <MergePopup
-          client={top.client}
-          onClose={pop}
-          onMerged={() => {
+        <ClientPickPopup
+          title={`Merge ${top.client.name} with…`}
+          note="The merge is kept through refreshes. Split an account out again from the client's row."
+          exclude={[top.client.id]}
+          onPick={async (target) => {
+            await post({ op: 'merge', member: top.client.members[0]!.key, withMember: target.members[0]!.key })
             pop()
             setOpen(null)
             reload()
           }}
+          onClose={pop}
+        />
+      ) : null}
+      {top?.kind === 'group' ? (
+        <ClientPickPopup
+          title={`Group ${n(top.ids.length)} client${top.ids.length === 1 ? '' : 's'} under…`}
+          note={`Every account of ${top.names.slice(0, 4).join(', ')}${top.names.length > 4 ? ` and ${n(top.names.length - 4)} more` : ''} joins the client you pick, and is planned with it. Kept through refreshes; split an account out again from the client's row.`}
+          exclude={top.ids}
+          onPick={async (target) => {
+            await post({ op: 'group', clients: top.ids, under: target.id })
+            pop()
+            setPicked(new Map())
+            setOpen(null)
+            reload()
+          }}
+          onClose={pop}
+        />
+      ) : null}
+      {top?.kind === 'move' ? (
+        <ClientPickPopup
+          title={`Move ${top.member.name} to…`}
+          note={`The account leaves ${top.from.name} and joins the client you pick. Kept through refreshes.`}
+          exclude={[top.from.id]}
+          onPick={async (target) => {
+            await post({ op: 'move', member: top.member.key, withMember: target.members[0]!.key })
+            pop()
+            setOpen(null)
+            reload()
+          }}
+          onClose={pop}
         />
       ) : null}
     </div>
@@ -881,10 +928,18 @@ interface PlanResponse {
   ahead: number | null
   admin: boolean
   planner: { running: boolean; total: number; ready: number; full: number; queued: number; building: string | null; failed: number } | null
+  marks: Record<string, EditMark>
+  edits: PlanEdit[]
+  stale: Array<{ kind: EditKind; target: string; label: string; by: string }>
+  reviews: ReviewView[]
+  salesforce: SfAccount[]
+  me: string | null
 }
 
-const PLAN_TABS = ['Summary', 'Accounts', 'Users', 'Workspaces', 'Saved views', 'Reports', 'Impact', 'Checklist'] as const
-type PlanTab = (typeof PLAN_TABS)[number]
+/** Client Setup builds the client; Pre-configuration recreates what they made (Scott, 1 December 2026). */
+const SETUP_TABS = ['Summary', 'Accounts', 'Users', 'Impact', 'Checklist', 'Workspaces'] as const
+const PRECONFIG_TABS = ['Saved views', 'Reports'] as const
+type PlanTab = (typeof SETUP_TABS)[number] | (typeof PRECONFIG_TABS)[number]
 const VERDICT: Record<MigrationPlan['review']['verdict'], { label: string; cls: string }> = {
   ok: { label: 'Looks right', cls: 'ce-ok' },
   check: { label: 'Points to check', cls: 'ce-warn' },
@@ -986,7 +1041,7 @@ function ListTile({ plan }: { plan: MigrationPlan }) {
   )
 }
 
-function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
+function PlanBody({ plan, tab, ctx, salesforce }: { plan: MigrationPlan; tab: PlanTab; ctx: EditCtx; salesforce: SfAccount[] }) {
   const accountName = new Map(plan.accounts.map((a) => [a.key, a.name]))
   const userName = new Map(plan.users.map((u) => [u.key, u.name]))
   const created = plan.users.filter((u) => u.create.value)
@@ -994,8 +1049,8 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
   // Workspaces: why each was made, for the filter and the order (Magnifier's first: Scott, 25 November 2026).
   const [wsReason, setWsReason] = useState('all')
   const [wsAccount, setWsAccount] = useState('all')
-  const reasonOf = (source: string) => (/^magnifier access/i.test(source) ? 'Magnifier access today' : /^360 access/i.test(source) ? '360 access today' : /^market/i.test(source) ? 'Market' : /profile/i.test(source) ? '360 profile' : 'Other')
-  const REASON_ORDER = ['Magnifier access today', '360 access today', 'Market', '360 profile', 'Other']
+  const reasonOf = (source: string) => (/^magnifier access/i.test(source) ? 'Magnifier access today' : /^360 access/i.test(source) ? '360 access today' : /^market/i.test(source) ? 'Market' : /profile/i.test(source) ? '360 profile' : /^classic account list/i.test(source) ? 'Classic account list' : 'Other')
+  const REASON_ORDER = ['Magnifier access today', '360 access today', 'Market', '360 profile', 'Classic account list', 'Other']
   // Workspaces made because access widens (today's restrictions kept as a view), by account.
   const keepView = new Map<string, number>()
   for (const w of plan.workspaces) if (reasonOf(w.source) !== '360 profile') keepView.set(w.account, (keepView.get(w.account) ?? 0) + 1)
@@ -1012,7 +1067,7 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
             <b>{n(plan.accounts.length)}</b>
             <span>{plan.accounts.length === 1 ? 'account' : 'accounts'}</span>
           </div>
-          <div className="ce-tile-green" title="Active, and logged in within 12 months">
+          <div className="ce-tile-green" title="Active, and logged in within 6 months">
             <b>{n(created.length)}</b>
             <span>users to create</span>
           </div>
@@ -1035,6 +1090,7 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
             <li key={i}>{s}</li>
           ))}
         </ul>
+        <SalesforceTile list={salesforce} />
         <ListTile plan={plan} />
         {plan.review.issues.length ? (
           <div className="ce-box ce-box-amber">
@@ -1084,10 +1140,8 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
   if (tab === 'Accounts')
     return (
       <>
+        <EditedNote ctx={ctx} kind="accounts" target="*" />
         {plan.accounts.map((a) => {
-          const media = rollupMedia(a.coverage.media)
-          const starting = a.packages.filter((p) => p.starting || p.kind !== 'add_on')
-          const addOns = a.packages.filter((p) => p.kind === 'add_on')
           return (
             <div key={a.key} className="ce-acct">
               <div className="ce-acct-head" title={a.why}>
@@ -1100,96 +1154,9 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
                 </span>
               </div>
               <div className="ce-tiles">
-                <div className="ce-tile">
-                  <h5>
-                    <TileIcon kind="account" /> Replaces
-                  </h5>
-                  <ul className="ce-tile-list">
-                    {a.from.map((f) => (
-                      <li key={f.key} title={`${n(f.activeUsers)} active users`}>
-                        <span className={`ce-badge ce-${f.platform}`}>{PLATFORM_LABEL[f.platform]}</span> {f.name}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-                <div className="ce-tile">
-                  <h5>
-                    <TileIcon kind="media" /> Media
-                  </h5>
-                  <div className="ce-names">
-                    {media.map((m) => (
-                      <span key={m.name} className={`ce-name-chip ce-m-${m.status}`} title={`${m.status === 'added' ? 'Added: new to them' : m.status === 'premium' ? 'Premium, kept: they have it today' : 'Has today, keeps'}${m.members.length > 1 ? ` (${m.members.join(', ')})` : ''}`}>
-                        {m.name}
-                      </span>
-                    ))}
-                    {a.coverage.withheld.map((w) => (
-                      <span key={w.name} className="ce-name-chip ce-withheld" title={w.why}>
-                        {w.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                <div className="ce-tile">
-                  <h5>
-                    <TileIcon kind="package" /> Package
-                  </h5>
-                  <dl className="ce-kv">
-                    <dt>Package</dt>
-                    <dd>
-                      {starting.map((p, i) => (
-                        <span key={p.key} title={p.why}>
-                          {i ? ', ' : ''}
-                          {p.name}
-                        </span>
-                      ))}
-                    </dd>
-                    {addOns.length ? (
-                      <>
-                        <dt>Add-ons</dt>
-                        <dd>
-                          {addOns.map((p, i) => (
-                            <span key={p.key} title={p.why}>
-                              {i ? ', ' : ''}
-                              {p.name}
-                            </span>
-                          ))}
-                        </dd>
-                      </>
-                    ) : null}
-                    <dt>History</dt>
-                    <dd title={a.contract.lookbackYears.why}>
-                      {a.contract.lookbackYears.value} years
-                      {(a.contract.lookbackYears as { lost?: number }).lost ? <span className="ce-bad-text"> ({a.contract.lookbackYears.value + (a.contract.lookbackYears as { lost?: number }).lost!} today: {(a.contract.lookbackYears as { lost?: number }).lost} lost)</span> : null}
-                    </dd>
-                    <dt>Preliminary</dt>
-                    <dd title={a.contract.includePreliminary.why}>{a.contract.includePreliminary.value ? 'Yes' : 'No'}</dd>
-                    <dt>Countries</dt>
-                    <dd>
-                      {a.coverage.countries.map((c, i) => (
-                        <span key={c.code} title={c.why}>
-                          {i ? ', ' : ''}
-                          {c.name}
-                        </span>
-                      ))}
-                    </dd>
-                    {a.coverage.limits?.length ? (
-                      <>
-                        <dt>Access</dt>
-                        <dd title={[a.coverage.limitsWhy ?? '', ...a.coverage.limits.map((l) => `${l.label}: ${l.items.join(', ')}${l.total > l.items.length ? ` and ${l.total - l.items.length} more` : ''}`)].filter(Boolean).join('\n')}>
-                          🔒 Limited to {a.coverage.limits.map((l) => `${n(l.total)} ${l.label.toLowerCase()}`).join(', ')}
-                        </dd>
-                      </>
-                    ) : null}
-                    {keepView.has(a.key) ? (
-                      <>
-                        <dt>Workspaces</dt>
-                        <dd title="Their access is broader in Insights Studio than today; these workspaces keep each user on what they see now. See the Workspaces tab.">
-                          {n(keepView.get(a.key)!)} created to keep their current view
-                        </dd>
-                      </>
-                    ) : null}
-                  </dl>
-                </div>
+                <ReplacesTile a={a} plan={plan} ctx={ctx} />
+                <MediaTile a={a} ctx={ctx} />
+                <PackageTile a={a} ctx={ctx} keepView={keepView.get(a.key)} />
                 {(a.coverage.limits ?? []).map((l) => (
                   <div key={l.label} className="ce-tile">
                     <h5 title={a.coverage.limitsWhy ?? undefined}>
@@ -1249,9 +1216,7 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
                 <td>{accountName.get(u.account ?? '') ?? '—'}</td>
                 <td className="ce-date">{u.lastSeen ?? <span className="ce-muted">None</span>}</td>
                 <td>
-                  <span className={`ce-pill ${u.create.value ? 'ce-pill-green' : ''}`} title={u.create.why}>
-                    {u.create.value ? '✓ Create' : '✕ Not now'}
-                  </span>
+                  <UserCreatePill u={u} ctx={ctx} />
                 </td>
               </tr>
             ))}
@@ -1287,47 +1252,13 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
               ))}
             </select>
           ) : null}
-          <span className="ce-count">{n(shown.length)} shown</span>
+          <span className="ce-count">
+            {n(shown.length)} shown{plan.workspaces.some((w) => w.skip) ? ` · ${n(plan.workspaces.filter((w) => w.skip).length)} not migrated` : ''}
+          </span>
         </div>
       <div className="ce-ws-grid">
         {shown.map((w) => (
-          <div key={w.key} className="ce-acct">
-            <div className="ce-acct-head" title={w.why}>
-              <b className="ce-big">{w.name}</b>
-              <span className={`ce-pill ce-sm${reasonOf(w.source) === '360 profile' ? '' : ' ce-pill-violet'}`} title={w.source}>
-                {reasonOf(w.source)}
-              </span>
-              <span className="ce-pill" title={w.users.map((k) => userName.get(k) ?? k).join(', ')}>
-                👤 {n(w.users.length)}
-              </span>
-            </div>
-            <div className="ce-sm">
-              <TileIcon kind="account" /> <span className="ce-muted">Account:</span> <b>{accountName.get(w.account) ?? '—'}</b>
-            </div>
-            <div className="ce-tiles">
-              {w.sets.map((s) => {
-                const shown = s.items.slice(0, 15)
-                const rest = s.items.length + s.more - shown.length
-                const matched = s.items.filter((i) => i.gpc).length
-                return (
-                  <div key={s.set} className="ce-tile">
-                    <h5 title={`${n(matched)} of ${n(s.items.length)} matched to Insights Studio${s.items.some((i) => i.gpc?.guess) ? `; ${n(s.items.filter((i) => i.gpc?.guess).length)} as a best guess (?)` : ''}`}>
-                      <TileIcon kind={s.set === 'categories' ? 'category' : s.set === 'markets' ? 'market' : s.set === 'advertisers' ? 'advertiser' : 'property'} /> {SET_LABEL[s.set]} <span className="ce-muted">{n(s.items.length + s.more)}</span>
-                    </h5>
-                    <ul className="ce-tile-list">
-                      {shown.map((i) => (
-                        <li key={`${i.entityType}:${i.legacy.id}`} className={i.gpc ? undefined : 'ce-muted'} title={`${ENTITY_TYPE[i.entityType] ?? i.entityType} · from ${PLATFORM_LABEL[i.legacy.platform]} ${i.legacy.list}${i.gpc ? ` · Insights Studio: ${i.gpc.name} #${i.gpc.id} · ${i.gpc.how}` : ' · not matched to Insights Studio yet'}`}>
-                          {i.gpc?.name ?? i.name}
-                          {i.gpc?.guess ? ' ?' : ''}
-                        </li>
-                      ))}
-                    </ul>
-                    {rest > 0 ? <div className="ce-muted ce-sm">and {n(rest)} more</div> : null}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+          <WorkspaceCard key={w.key} w={w} ctx={ctx} accountName={accountName.get(w.account) ?? '—'} userName={userName} reason={reasonOf(w.source)} />
         ))}
       </div>
       </>
@@ -1341,12 +1272,14 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
   if (tab === 'Reports')
     return plan.reports?.length ? (
       <div className="ce-table">
-        <div className="ce-box ce-box-grey ce-sm">⏳ 360 reports used in 2026. They move once Insights Studio has its report builder, which does not exist yet.</div>
+        <div className="ce-box ce-box-grey ce-sm">⏳ 360 reports used in 2026. Each moves in the report-builder phase that has every field it uses.</div>
+        <PhaseCounts reports={plan.reports} />
         <table className="dtable">
           <thead>
             <tr>
               <th>Report</th>
               <th>Type</th>
+              <th>Phase</th>
               <th>Person</th>
               <th>Last used</th>
             </tr>
@@ -1356,6 +1289,9 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
               <tr key={r.key}>
                 <td>{r.name}</td>
                 <td className="ce-muted">{r.type}</td>
+                <td>
+                  <PhaseBadge r={r} />
+                </td>
                 <td>{userName.get(r.user) ?? r.user}</td>
                 <td className="ce-date">{r.lastUsed ?? ''}</td>
               </tr>
@@ -1375,6 +1311,7 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
     for (const a of plan.accounts) for (const p of a.packages) if (!(p.starting ?? p.key === 'competitive') && !packages.has(p.name)) packages.set(p.name, p.why)
     const accountNames = plan.accounts.map((a) => `${a.name}: `)
     const other = plan.impact.gains.filter((g) => !/new to them:|^Packages? added:/.test(g) && !accountNames.some((x) => g.startsWith(x)))
+    const { losses, comingSoon } = impactLists(plan.impact)
     return (
       <>
         <div className="ce-tiles">
@@ -1424,11 +1361,22 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
               ) : null}
             </div>
           ) : null}
-          {plan.impact.losses.length ? (
+          {losses.length ? (
             <div className="ce-tile ce-tile-red">
               <h5>▼ Losses</h5>
               <ul className="ce-tile-list">
-                {plan.impact.losses.map((s, i) => (
+                {losses.map((s, i) => (
+                  <li key={i}>{s}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {comingSoon.length ? (
+            <div className="ce-tile ce-tile-soon">
+              <h5>🚧 Coming soon</h5>
+              <div className="ce-sm ce-muted">Not in Insights Studio yet: they keep these once it has them.</div>
+              <ul className="ce-tile-list">
+                {comingSoon.map((s, i) => (
                   <li key={i}>{s}</li>
                 ))}
               </ul>
@@ -1468,8 +1416,8 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
                   ) : null}
                   {m.change.dropped.length ? (
                     <>
-                      <dt>Loses</dt>
-                      <dd className="ce-bad" title="Not in Insights Studio yet">
+                      <dt>Coming soon</dt>
+                      <dd className="ce-soon" title="Not in Insights Studio yet">
                         {m.change.dropped.join(', ')}
                       </dd>
                     </>
@@ -1505,6 +1453,700 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
   )
 }
 
+
+// ------------------------------------------------------------------ Migration Plan: review edits (1 December 2026)
+
+/** What the plan's tabs need to edit it: who edited what, and saving or reverting an edit. */
+interface EditCtx {
+  marks: Record<string, EditMark>
+  edits: PlanEdit[]
+  busy: boolean
+  save: (kind: EditKind, target: string, value: Record<string, unknown>) => Promise<void>
+  revert: (kind: EditKind, target: string) => Promise<void>
+}
+
+/** "Edited by …", and a way back to the recommendation. */
+function EditedNote({ ctx, kind, target }: { ctx: EditCtx; kind: EditKind; target: string }) {
+  const m = ctx.marks[`${kind}:${target}`]
+  if (!m) return null
+  return (
+    <div className="ce-edited ce-sm">
+      <span title={when(m.at)}>✎ Edited by {m.by}</span>
+      <button type="button" className="ce-link" disabled={ctx.busy} onClick={() => void ctx.revert(kind, target)} title="Back to the recommended plan">
+        Revert changes
+      </button>
+    </div>
+  )
+}
+
+function EditButtons({ editing, onEdit, onSave, onCancel, busy, label }: { editing: boolean; onEdit: () => void; onSave: () => void; onCancel: () => void; busy: boolean; label: string }) {
+  return editing ? (
+    <span className="ce-edit-btns">
+      <button type="button" className="ce-icon-btn ce-save" disabled={busy} onClick={onSave} title="Save" aria-label={`Save ${label}`}>
+        ✓
+      </button>
+      <button type="button" className="ce-icon-btn" disabled={busy} onClick={onCancel} title="Cancel" aria-label={`Cancel editing ${label}`}>
+        ✕
+      </button>
+    </span>
+  ) : (
+    <button type="button" className="ce-icon-btn" disabled={busy} onClick={onEdit} title={`Edit ${label}`} aria-label={`Edit ${label}`}>
+      ✎
+    </button>
+  )
+}
+
+/** The catalogue's media as the plan shows them: Linear TV, Magazines and Newspapers each one chip. */
+const MEDIA_CHIPS = (() => {
+  const out = new Map<string, number[]>()
+  for (const m of MEDIA.filter((x) => x.active)) {
+    const g = mediaGroupOf(m.name)
+    ;(out.get(g) ?? out.set(g, []).get(g)!).push(m.id)
+  }
+  return [...out].map(([name, ids]) => ({ name, ids }))
+})()
+
+function MediaTile({ a, ctx }: { a: PlanAccount; ctx: EditCtx }) {
+  const [editing, setEditing] = useState(false)
+  const [ids, setIds] = useState<Set<number>>(new Set())
+  const media = rollupMedia(a.coverage.media)
+  function start() {
+    setIds(new Set(a.coverage.media.map((m) => m.id)))
+    setEditing(true)
+  }
+  async function save() {
+    await ctx.save('media', a.key, { ids: [...ids], label: a.name })
+    setEditing(false)
+  }
+  return (
+    <div className="ce-tile">
+      <h5>
+        <TileIcon kind="media" /> Media
+        <EditButtons editing={editing} onEdit={start} onSave={() => void save()} onCancel={() => setEditing(false)} busy={ctx.busy} label="media" />
+      </h5>
+      {editing ? (
+        <div className="ce-names">
+          {MEDIA_CHIPS.map((c) => {
+            const on = c.ids.every((id) => ids.has(id))
+            return (
+              <button
+                key={c.name}
+                type="button"
+                className={`ce-name-chip ce-chip-toggle${on ? ' ce-chip-on' : ''}`}
+                aria-pressed={on}
+                onClick={() =>
+                  setIds((s) => {
+                    const next = new Set(s)
+                    for (const id of c.ids) {
+                      if (on) next.delete(id)
+                      else next.add(id)
+                    }
+                    return next
+                  })
+                }
+              >
+                {on ? '✓ ' : '+ '}
+                {c.name}
+              </button>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="ce-names">
+          {media.map((m) => (
+            <span key={m.name} className={`ce-name-chip ce-m-${m.status}`} title={`${m.status === 'added' ? 'Added: new to them' : m.status === 'premium' ? 'Premium, kept: they have it today' : 'Has today, keeps'}${m.members.length > 1 ? ` (${m.members.join(', ')})` : ''}`}>
+              {m.name}
+            </span>
+          ))}
+          {a.coverage.withheld.map((w) => (
+            <span key={w.name} className="ce-name-chip ce-withheld" title={w.why}>
+              {w.name}
+            </span>
+          ))}
+        </div>
+      )}
+      <EditedNote ctx={ctx} kind="media" target={a.key} />
+    </div>
+  )
+}
+
+function PackageTile({ a, ctx, keepView }: { a: PlanAccount; ctx: EditCtx; keepView: number | undefined }) {
+  const [editing, setEditing] = useState(false)
+  const [pk, setPk] = useState<Set<string>>(new Set())
+  const [years, setYears] = useState(5)
+  const [prelim, setPrelim] = useState(true)
+  const [countries, setCountries] = useState<Set<CountryCode>>(new Set())
+  const starting = a.packages.filter((p) => p.starting || p.kind !== 'add_on')
+  const addOns = a.packages.filter((p) => p.kind === 'add_on')
+  const lost = (a.contract.lookbackYears as { lost?: number }).lost
+  function start() {
+    setPk(new Set(a.packages.map((p) => p.key)))
+    setYears(Math.min(5, Math.max(1, a.contract.lookbackYears.value)))
+    setPrelim(a.contract.includePreliminary.value)
+    setCountries(new Set(a.coverage.countries.map((c) => c.code)))
+    setEditing(true)
+  }
+  async function save() {
+    await ctx.save('package', a.key, { packages: [...pk], lookbackYears: years, includePreliminary: prelim, countries: [...countries], label: a.name })
+    setEditing(false)
+  }
+  const toggle = <T,>(set: Set<T>, x: T) => {
+    const next = new Set(set)
+    if (next.has(x)) next.delete(x)
+    else next.add(x)
+    return next
+  }
+  return (
+    <div className="ce-tile">
+      <h5>
+        <TileIcon kind="package" /> Package
+        <EditButtons editing={editing} onEdit={start} onSave={() => void save()} onCancel={() => setEditing(false)} busy={ctx.busy} label="package" />
+      </h5>
+      {editing ? (
+        <dl className="ce-kv ce-kv-edit">
+          <dt>Package</dt>
+          <dd className="ce-names">
+            {PACKAGES.filter((p) => p.kind === 'base').map((p) => (
+              <button key={p.key} type="button" title={p.gives} aria-pressed={pk.has(p.key)} className={`ce-name-chip ce-chip-toggle${pk.has(p.key) ? ' ce-chip-on' : ''}`} onClick={() => setPk((s) => toggle(s, p.key))}>
+                {pk.has(p.key) ? '✓ ' : '+ '}
+                {p.name}
+              </button>
+            ))}
+          </dd>
+          <dt>Add-ons</dt>
+          <dd className="ce-names">
+            {PACKAGES.filter((p) => p.kind === 'add_on').map((p) => (
+              <button key={p.key} type="button" title={p.gives} aria-pressed={pk.has(p.key)} className={`ce-name-chip ce-chip-toggle${pk.has(p.key) ? ' ce-chip-on' : ''}`} onClick={() => setPk((s) => toggle(s, p.key))}>
+                {pk.has(p.key) ? '✓ ' : '+ '}
+                {p.name}
+              </button>
+            ))}
+          </dd>
+          <dt>History</dt>
+          <dd>
+            <select value={years} onChange={(e) => setYears(Number(e.target.value))} aria-label="Years of history">
+              {[1, 2, 3, 4, 5].map((y) => (
+                <option key={y} value={y}>
+                  {y} {y === 1 ? 'year' : 'years'}
+                </option>
+              ))}
+            </select>
+          </dd>
+          <dt>Preliminary</dt>
+          <dd>
+            <select value={prelim ? 'yes' : 'no'} onChange={(e) => setPrelim(e.target.value === 'yes')} aria-label="Preliminary data">
+              <option value="yes">Yes</option>
+              <option value="no">No</option>
+            </select>
+          </dd>
+          <dt>Countries</dt>
+          <dd className="ce-names">
+            {(Object.keys(COUNTRIES) as CountryCode[]).map((c) => (
+              <button key={c} type="button" aria-pressed={countries.has(c)} className={`ce-name-chip ce-chip-toggle${countries.has(c) ? ' ce-chip-on' : ''}`} onClick={() => setCountries((s) => toggle(s, c))}>
+                {countries.has(c) ? '✓ ' : '+ '}
+                {COUNTRIES[c]}
+              </button>
+            ))}
+          </dd>
+        </dl>
+      ) : (
+        <dl className="ce-kv">
+          <dt>Package</dt>
+          <dd>
+            {starting.map((p, i) => (
+              <span key={p.key} title={p.why}>
+                {i ? ', ' : ''}
+                {p.name}
+              </span>
+            ))}
+          </dd>
+          {addOns.length ? (
+            <>
+              <dt>Add-ons</dt>
+              <dd>
+                {addOns.map((p, i) => (
+                  <span key={p.key} title={p.why}>
+                    {i ? ', ' : ''}
+                    {p.name}
+                  </span>
+                ))}
+              </dd>
+            </>
+          ) : null}
+          <dt>History</dt>
+          <dd title={a.contract.lookbackYears.why}>
+            {a.contract.lookbackYears.value} years
+            {lost ? (
+              <span className="ce-bad-text">
+                {' '}
+                ({a.contract.lookbackYears.value + lost} today: {lost} lost)
+              </span>
+            ) : null}
+          </dd>
+          <dt>Preliminary</dt>
+          <dd title={a.contract.includePreliminary.why}>{a.contract.includePreliminary.value ? 'Yes' : 'No'}</dd>
+          <dt>Countries</dt>
+          <dd>
+            {a.coverage.countries.map((c, i) => (
+              <span key={c.code} title={c.why}>
+                {i ? ', ' : ''}
+                {c.name}
+              </span>
+            ))}
+          </dd>
+          {a.coverage.limits?.length ? (
+            <>
+              <dt>Access</dt>
+              <dd title={[a.coverage.limitsWhy ?? '', ...a.coverage.limits.map((l) => `${l.label}: ${l.items.join(', ')}${l.total > l.items.length ? ` and ${l.total - l.items.length} more` : ''}`)].filter(Boolean).join('\n')}>
+                🔒 Limited to {a.coverage.limits.map((l) => `${n(l.total)} ${l.label.toLowerCase()}`).join(', ')}
+              </dd>
+            </>
+          ) : null}
+          {keepView ? (
+            <>
+              <dt>Workspaces</dt>
+              <dd title="Their access is broader in Insights Studio than today; these workspaces keep each user on what they see now. See the Workspaces tab.">{n(keepView)} created to keep their current view</dd>
+            </>
+          ) : null}
+        </dl>
+      )}
+      <EditedNote ctx={ctx} kind="package" target={a.key} />
+    </div>
+  )
+}
+
+/** The legacy accounts an account replaces; each can be moved to another account, or split into one of its own. */
+function ReplacesTile({ a, plan, ctx }: { a: PlanAccount; plan: MigrationPlan; ctx: EditCtx }) {
+  const current = ((ctx.edits.find((e) => e.kind === 'accounts' && e.target === '*')?.value as AccountsEdit | undefined)?.assign ?? {}) as Record<string, string>
+  // Picked first, applied with ✓: a select changes on every arrow key, which must not move an account.
+  const [pending, setPending] = useState<Record<string, string>>({})
+  async function move(legacy: string) {
+    const to = pending[legacy]
+    if (!to) return
+    await ctx.save('accounts', '*', { assign: { ...current, [legacy]: to } })
+    setPending((p) => ({ ...p, [legacy]: '' }))
+  }
+  return (
+    <div className="ce-tile">
+      <h5>
+        <TileIcon kind="account" /> Replaces
+      </h5>
+      <ul className="ce-tile-list">
+        {a.from.map((f) => (
+          <li key={f.key} title={`${n(f.activeUsers)} active users`}>
+            <span className={`ce-badge ce-${f.platform}`}>{PLATFORM_LABEL[f.platform]}</span> {f.name}
+            {plan.accounts.length > 1 || a.from.length > 1 ? (
+              <select className="ce-move" value={pending[f.key] ?? ''} disabled={ctx.busy} onChange={(e) => setPending((p) => ({ ...p, [f.key]: e.target.value }))} aria-label={`Move ${f.name} to another account`} title="Combine with another account, or split into its own">
+                <option value="">Move…</option>
+                {plan.accounts
+                  .filter((x) => x.key !== a.key)
+                  .map((x) => (
+                    <option key={x.key} value={x.key}>
+                      Into {x.name}
+                    </option>
+                  ))}
+                {a.from.length > 1 ? <option value="new">Split into its own account</option> : null}
+              </select>
+            ) : null}
+            {pending[f.key] ? (
+              <button type="button" className="ce-icon-btn ce-save" disabled={ctx.busy} onClick={() => void move(f.key)} title="Move it" aria-label={`Move ${f.name}`}>
+                ✓
+              </button>
+            ) : null}
+            {current[f.key] ? <span className="ce-edited-dot" title="Moved in review" /> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function UserCreatePill({ u, ctx }: { u: PlanUser; ctx: EditCtx }) {
+  const m = ctx.marks[`user:${u.key}`]
+  return (
+    <>
+      <button type="button" className={`ce-pill ${u.create.value ? 'ce-pill-green' : ''}${m ? ' ce-pill-edited' : ''}`} title={`${u.create.why}\nClick to change.`} disabled={ctx.busy} onClick={() => void ctx.save('user', u.key, { create: !u.create.value, label: u.name })}>
+        {u.create.value ? '✓ Create' : '✕ Not now'}
+      </button>
+      {m ? (
+        <span className="ce-edited ce-sm">
+          <span title={when(m.at)}>✎ {m.by}</span>
+          <button type="button" className="ce-link" disabled={ctx.busy} onClick={() => void ctx.revert('user', u.key)} title="Back to the recommendation">
+            Revert
+          </button>
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+const SET_ENTITY: Record<SetKey, string> = { advertisers: 'advertiser or brand', categories: 'category', markets: 'market', properties: 'property', competitiveProperties: 'property' }
+
+/** A workspace: "don't migrate", items removed, Insights Studio entities added (found in Prod ClickHouse). */
+function WorkspaceCard({ w, ctx, accountName, userName, reason }: { w: PlanWorkspace; ctx: EditCtx; accountName: string; userName: Map<string, string>; reason: string }) {
+  const [editing, setEditing] = useState(false)
+  const [removed, setRemoved] = useState<Set<string>>(new Set())
+  const [added, setAdded] = useState<AddedItem[]>([])
+  const [set, setSet] = useState<SetKey>('advertisers')
+  const [q, setQ] = useState('')
+  const [hits, setHits] = useState<GpcHit[]>([])
+  const [searchErr, setSearchErr] = useState<string | null>(null)
+  const prior = ctx.edits.find((e) => e.kind === 'workspace' && e.target === w.key)?.value as WorkspaceEdit | undefined
+  useEffect(() => {
+    if (!editing || q.trim().length < 2) return
+    const t = setTimeout(() => {
+      get<{ hits: GpcHit[] }>({ op: 'gpc-search', set, q }).then(
+        (r) => {
+          setHits(r.hits)
+          setSearchErr(null)
+        },
+        (e) => setSearchErr((e as Error).message),
+      )
+    }, 300)
+    return () => clearTimeout(t)
+  }, [q, set, editing])
+  function start() {
+    setRemoved(new Set())
+    setAdded([])
+    setQ('')
+    setEditing(true)
+  }
+  // An edit is saved whole: what was saved before, plus what changed now. The label is the name the plan gave.
+  const label = prior?.label ?? w.name
+  async function save() {
+    await ctx.save('workspace', w.key, { skip: prior?.skip, removed: [...new Set([...(prior?.removed ?? []), ...removed])], added: [...(prior?.added ?? []).filter((x) => !removed.has(`${x.entityType}:gpc:${x.id}`)), ...added], label })
+    setEditing(false)
+  }
+  async function skip(on: boolean) {
+    // Migrating it after all, with nothing else changed, is the recommendation again.
+    if (!on && !prior?.removed?.length && !prior?.added?.length) await ctx.revert('workspace', w.key)
+    else await ctx.save('workspace', w.key, { ...(prior ?? {}), skip: on, label })
+  }
+  return (
+    <div className={`ce-acct${w.skip ? ' ce-skipped' : ''}`}>
+      <div className="ce-acct-head" title={w.why}>
+        <b className="ce-big">{w.name}</b>
+        <span className={`ce-pill ce-sm${reason === '360 profile' ? '' : ' ce-pill-violet'}`} title={w.source}>
+          {reason}
+        </span>
+        <span className="ce-pill" title={w.users.map((k) => userName.get(k) ?? k).join(', ')}>
+          👤 {n(w.users.length)}
+        </span>
+        <span className="ce-count" />
+        <button type="button" className={`btn ce-sm${w.skip ? ' btn-primary' : ''}`} disabled={ctx.busy} onClick={() => void skip(!w.skip)} title={w.skip ? 'Migrate this workspace after all' : 'Leave this workspace out of the migration'}>
+          {w.skip ? '↺ Migrate after all' : "⊘ Don't migrate"}
+        </button>
+        {!w.skip ? <EditButtons editing={editing} onEdit={start} onSave={() => void save()} onCancel={() => setEditing(false)} busy={ctx.busy} label="workspace" /> : null}
+      </div>
+      {w.skip ? <div className="ce-sm ce-bad-text">Not migrated</div> : null}
+      <div className="ce-sm">
+        <TileIcon kind="account" /> <span className="ce-muted">Account:</span> <b>{accountName}</b>
+      </div>
+      <EditedNote ctx={ctx} kind="workspace" target={w.key} />
+      {editing ? (
+        <div className="ce-ws-add">
+          <select value={set} onChange={(e) => setSet(e.target.value as SetKey)} aria-label="List to add to">
+            {(Object.keys(SET_LABEL) as SetKey[]).map((k) => (
+              <option key={k} value={k}>
+                {SET_LABEL[k]}
+              </option>
+            ))}
+          </select>
+          <input className="ce-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Find an Insights Studio ${SET_ENTITY[set]}`} aria-label="Find an Insights Studio entity" />
+          {searchErr ? <span className="ce-bad ce-sm">{searchErr}</span> : null}
+          {q.trim().length >= 2 && hits.length ? (
+            <div className="ce-merge-list">
+              {hits.map((h) => (
+                <button
+                  key={`${h.entityType}:${h.id}`}
+                  type="button"
+                  className="ce-merge-pick"
+                  onClick={() => {
+                    setAdded((x) => (x.some((y) => y.id === h.id && y.set === set) ? x : [...x, { set, entityType: h.entityType, id: h.id, name: h.name, detail: h.detail }]))
+                    setQ('')
+                  }}
+                >
+                  <b>{h.name}</b> <span className="ce-muted">{h.detail}</span> <span className="ce-muted ce-sm">#{h.id}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {added.length ? (
+            <div className="ce-names">
+              {added.map((x) => (
+                <span key={`${x.set}:${x.id}`} className="ce-name-chip ce-m-added">
+                  + {x.name}{' '}
+                  <button type="button" className="ce-x" onClick={() => setAdded((y) => y.filter((z) => z !== x))} aria-label={`Do not add ${x.name}`}>
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="ce-tiles">
+        {w.sets.map((s) => {
+          const shown = editing ? s.items : s.items.slice(0, 15)
+          const rest = s.items.length + s.more - shown.length
+          const matched = s.items.filter((i) => i.gpc).length
+          return (
+            <div key={s.set} className="ce-tile">
+              <h5 title={`${n(matched)} of ${n(s.items.length)} matched to Insights Studio${s.items.some((i) => i.gpc?.guess) ? `; ${n(s.items.filter((i) => i.gpc?.guess).length)} as a best guess (?)` : ''}`}>
+                <TileIcon kind={s.set === 'categories' ? 'category' : s.set === 'markets' ? 'market' : s.set === 'advertisers' ? 'advertiser' : 'property'} /> {SET_LABEL[s.set]} <span className="ce-muted">{n(s.items.length + s.more)}</span>
+              </h5>
+              <ul className={`ce-tile-list${editing ? ' ce-tile-scroll' : ''}`}>
+                {shown.map((i) => {
+                  const k = itemKey(i)
+                  const gone = removed.has(k)
+                  return (
+                    <li key={k} className={[i.gpc ? '' : 'ce-muted', gone ? 'ce-struck' : '', i.added ? 'ce-good' : ''].filter(Boolean).join(' ') || undefined} title={`${ENTITY_TYPE[i.entityType] ?? i.entityType} · ${i.legacy.platform === 'edit' ? i.legacy.list : `from ${PLATFORM_LABEL[i.legacy.platform]} ${i.legacy.list}`}${i.gpc ? ` · Insights Studio: ${i.gpc.name} #${i.gpc.id} · ${i.gpc.how}` : ' · not matched to Insights Studio yet'}`}>
+                      {i.added ? '+ ' : ''}
+                      {i.gpc?.name ?? i.name}
+                      {i.gpc?.guess ? ' ?' : ''}
+                      {editing ? (
+                        <button type="button" className="ce-x" onClick={() => setRemoved((r) => toggleSet(r, k))} aria-label={gone ? `Keep ${i.name}` : `Remove ${i.name}`} title={gone ? 'Keep' : 'Remove'}>
+                          {gone ? '↺' : '×'}
+                        </button>
+                      ) : null}
+                    </li>
+                  )
+                })}
+              </ul>
+              {rest > 0 ? <div className="ce-muted ce-sm">and {n(rest)} more</div> : null}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+const toggleSet = <T,>(set: Set<T>, x: T) => {
+  const next = new Set(set)
+  if (next.has(x)) next.delete(x)
+  else next.add(x)
+  return next
+}
+
+// ------------------------------------------------------------------ Migration Plan: review and approval (1 December 2026)
+
+type Section = 'setup' | 'preconfig'
+const SECTION_LABEL: Record<Section, string> = { setup: 'Client Setup', preconfig: 'Pre-configuration' }
+const SECTION_TEXT: Record<Section, string> = { setup: 'Setup', preconfig: 'Pre-configuration' }
+
+interface ReviewView {
+  section: Section
+  status: string
+  by: string
+  at: string
+}
+
+/** Are you sure: a warning, with the reviewer's name, the section and the client. */
+function ApproveConfirm({ section, client, me, onYes, onClose }: { section: Section; client: string; me: string | null; onYes: () => void; onClose: () => void }) {
+  return (
+    <Modal title="Reviewed & Approved" onClose={onClose}>
+      <div className="ce-pop ce-confirm">
+        <div className="ce-warn-big" aria-hidden="true">
+          ⚠
+        </div>
+        <p className="ce-confirm-text">
+          <b>{me ?? 'You'}</b>, please confirm you have reviewed the <b>{SECTION_TEXT[section]}</b> for <b>{client}</b>, and are ready for their Insights Studio configuration to be built.
+        </p>
+        <div className="ce-confirm-btns">
+          <button type="button" className="btn btn-primary" onClick={onYes} autoFocus>
+            YES
+          </button>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+function ComingSoonPopup({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal title="Pre-configuration" onClose={onClose}>
+      <div className="ce-pop ce-confirm">
+        <div className="ce-construction" aria-hidden="true">
+          🚧
+        </div>
+        <p className="ce-confirm-text">
+          <b>Pre-configuration Migration Capabilities Coming Soon</b>
+        </p>
+        <p className="ce-muted ce-sm">Your approval is recorded. Saved views, alerts and reports will be created here once Insights Studio can take them.</p>
+        <div className="ce-confirm-btns">
+          <button type="button" className="btn btn-primary" onClick={onClose}>
+            OK
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+interface StepState {
+  label: string
+  status: 'waiting' | 'running' | 'done' | 'failed'
+  pct: number
+  message: string | null
+  parts: Array<{ label: string; count: number | null; done: boolean }>
+}
+
+/**
+ * Building the client in Insights Studio after Client Setup is approved: three bars, one after another, each only if
+ * the one before did not fail. The steps are simulated server-side until they are implemented (setup-steps.ts).
+ */
+function SetupProgress({ clientId, steps, onClose }: { clientId: string; steps: Array<{ key: string; label: string }>; onClose: () => void }) {
+  const [state, setState] = useState<StepState[]>(steps.map((s) => ({ label: s.label, status: 'waiting', pct: 0, message: null, parts: [] })))
+  const [finished, setFinished] = useState(false)
+  const ran = useRef(false)
+  useEffect(() => {
+    if (ran.current) return
+    ran.current = true
+    const patch = (i: number, p: Partial<StepState>) => setState((s) => s.map((x, j) => (j === i ? { ...x, ...p } : x)))
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+    void (async () => {
+      for (let i = 0; i < steps.length; i++) {
+        patch(i, { status: 'running', pct: 5 })
+        let r: { ok: boolean; message: string; parts: Array<{ label: string; count: number | null }> }
+        try {
+          r = await post({ op: 'setup-step', client: clientId, step: steps[i]!.key })
+        } catch (e) {
+          patch(i, { status: 'failed', message: (e as Error).message })
+          setFinished(true)
+          return
+        }
+        if (!r.ok) {
+          patch(i, { status: 'failed', message: r.message })
+          setFinished(true)
+          return
+        }
+        const parts = r.parts.map((p) => ({ ...p, done: false }))
+        patch(i, { parts, message: r.message })
+        // Simulated: each part fills its share of the bar.
+        for (let k = 0; k < parts.length; k++) {
+          for (let t = 1; t <= 10; t++) {
+            await wait(90)
+            patch(i, { pct: Math.round(5 + (95 * (k + t / 10)) / parts.length) })
+          }
+          parts[k]!.done = true
+          patch(i, { parts: [...parts] })
+        }
+        patch(i, { status: 'done', pct: 100 })
+      }
+      setFinished(true)
+    })()
+  }, [clientId, steps])
+  return (
+    <Modal title="Building in Insights Studio" onClose={onClose}>
+      <div className="ce-pop ce-steps">
+        {state.map((s, i) => (
+          <div key={i} className={`ce-step ce-step-${s.status}`}>
+            <div className="ce-step-head">
+              <b>{s.label}</b>
+              <span className="ce-muted ce-sm">{s.status === 'done' ? '✓ Done' : s.status === 'failed' ? '✕ Failed' : s.status === 'running' ? `${s.pct}%` : 'Waiting'}</span>
+            </div>
+            <div className="ce-bar" role="progressbar" aria-valuenow={s.pct} aria-valuemin={0} aria-valuemax={100} aria-label={s.label}>
+              <div style={{ width: `${s.pct}%` }} />
+            </div>
+            {s.parts.length > 1 ? (
+              <ul className="ce-step-parts ce-sm">
+                {s.parts.map((p) => (
+                  <li key={p.label} className={p.done ? 'ce-good' : 'ce-muted'}>
+                    {p.done ? '✓' : '○'} {p.label}
+                    {p.count != null ? ` (${n(p.count)})` : ''}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {s.message ? <div className={`ce-sm ${s.status === 'failed' ? 'ce-bad' : 'ce-soon'}`}>{s.status === 'failed' ? s.message : `🚧 ${s.message}`}</div> : null}
+          </div>
+        ))}
+        <div className="ce-confirm-btns">
+          <button type="button" className="btn btn-primary" disabled={!finished} onClick={onClose}>
+            {finished ? 'Close' : 'Working…'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/** The client's Salesforce accounts, on the plan's Summary. */
+function SalesforceTile({ list }: { list: SfAccount[] }) {
+  if (!list.length) return null
+  return (
+    <div className="ce-tile">
+      <h5>
+        <TileIcon kind="account" /> Salesforce <span className="ce-muted ce-sm">{list[0]!.source === 'sandbox' ? 'sandbox' : ''}</span>
+      </h5>
+      <table className="dtable ce-sf-table">
+        <thead>
+          <tr>
+            <th>Account</th>
+            <th>Commercial owner</th>
+            <th>CSM</th>
+            <th>Segment</th>
+            <th>Line of business</th>
+            <th className="ce-num">ARR</th>
+          </tr>
+        </thead>
+        <tbody>
+          {list.slice(0, 20).map((a) => (
+            <tr key={a.sfdcId} title={a.how ? `Matched: ${a.how}` : undefined}>
+              <td>
+                <b>{a.name}</b>
+                {a.tier ? <span className="ce-muted ce-sm"> · {a.tier}</span> : null}
+              </td>
+              <td>{a.owner ?? '—'}</td>
+              <td>{a.csm ?? '—'}</td>
+              <td>{a.segment ?? '—'}</td>
+              <td>{a.lineOfBusiness ?? '—'}</td>
+              <td className="ce-num">{a.arr ? money(a.arr) : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {list.length > 20 ? <div className="ce-muted ce-sm">and {n(list.length - 20)} more</div> : null}
+    </div>
+  )
+}
+
+/** Reports by phase. */
+function PhaseCounts({ reports }: { reports: NonNullable<MigrationPlan['reports']> }) {
+  const by = new Map<string, number>()
+  for (const r of reports) {
+    const k = r.phase ? `Phase ${r.phase}` : 'Not phased'
+    by.set(k, (by.get(k) ?? 0) + 1)
+  }
+  if (by.size === 1 && by.has('Not phased')) return <p className="ce-muted ce-sm">Rebuild the plan to see each report&apos;s phase.</p>
+  return (
+    <div className="ce-plan-stats">
+      {[...by].sort().map(([k, v]) => (
+        <div key={k} className={k === 'Phase 1' ? 'ce-tile-green' : k === 'Not phased' ? '' : 'ce-tile-blue'}>
+          <b>{n(v)}</b>
+          <span>{k}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function PhaseBadge({ r }: { r: NonNullable<MigrationPlan['reports']>[number] }) {
+  if (!r.phase) return <span className="ce-muted">—</span>
+  const why = r.phaseWhy
+  const tip = [why?.because.length ? `Set by: ${why.because.join(', ')}` : 'Every field it uses is in phase 1', why?.unknown.length ? `Not on the sheet (check): ${why.unknown.join(', ')}` : '', why?.laterMedia.length ? `Media arriving later: ${why.laterMedia.join(', ')}` : ''].filter(Boolean).join('\n')
+  return (
+    <span className={`ce-pill ce-sm ce-phase-${r.phase}`} title={tip}>
+      Phase {r.phase}
+      {why?.unknown.length ? ' ?' : ''}
+    </span>
+  )
+}
+
 /** What the media chips' colours mean. Each kind shows only where the list has it. */
 function MediaKey({ premium, withheld, lost }: { premium?: boolean; withheld?: boolean; lost?: boolean }) {
   return (
@@ -1530,6 +2172,9 @@ function MigrationPlanPopup({ subject: client, onClose }: { subject: PlanSubject
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<PlanTab>('Summary')
   const [tick, setTick] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const [approving, setApproving] = useState<Section | null>(null)
+  const [after, setAfter] = useState<{ kind: 'soon' } | { kind: 'setup'; steps: Array<{ key: string; label: string }> } | null>(null)
   const asked = useRef(false)
   useEffect(() => {
     let live = true
@@ -1581,6 +2226,42 @@ function MigrationPlanPopup({ subject: client, onClose }: { subject: PlanSubject
   const working = view?.status === 'queued' || view?.status === 'building' || view?.status === 'none'
   const created = (plan?.users ?? []).filter((u) => u.create.value)
 
+  // Review edits: saved one at a time, then the plan is read again with them applied.
+  async function edit(op: 'plan-edit' | 'plan-revert', kind: EditKind, target: string, value?: Record<string, unknown>) {
+    setSaving(true)
+    setError(null)
+    try {
+      await post({ op, client: client.id, kind, target, value })
+      const r = await get<PlanResponse>({ op: 'plan', client: client.id })
+      setView(r)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+  const ctx: EditCtx = {
+    marks: view?.marks ?? {},
+    edits: view?.edits ?? [],
+    busy: saving,
+    save: (kind, target, value) => edit('plan-edit', kind, target, value),
+    revert: (kind, target) => edit('plan-revert', kind, target),
+  }
+  const reviewOf = (sec: Section) => view?.reviews?.find((r) => r.section === sec) ?? null
+  async function approve(sec: Section) {
+    setApproving(null)
+    try {
+      const r = (await post({ op: 'plan-review', client: client.id, section: sec })) as { steps: Array<{ key: string; label: string }> }
+      setAfter(sec === 'preconfig' ? { kind: 'soon' } : { kind: 'setup', steps: r.steps })
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  const editCount = (tabs: readonly string[]) => {
+    const kinds = new Set<string>(tabs.includes('Accounts') ? ['media', 'package', 'accounts', 'user', 'workspace'] : [])
+    return Object.keys(view?.marks ?? {}).filter((k) => kinds.has(k.split(':')[0]!)).length
+  }
+
   return (
     <Modal title={`Migration Plan: ${client.name}`} onClose={onClose}>
       <div className="ce-pop ce-plan">
@@ -1628,23 +2309,71 @@ function MigrationPlanPopup({ subject: client, onClose }: { subject: PlanSubject
           <p className="ce-muted">{!view && !error ? 'Loading the plan…' : working ? 'Building the plan: a minute or two. You can close this and come back.' : 'No plan yet.'}</p>
         ) : (
           <>
-            <div className="ce-seg" role="tablist" aria-label="Plan">
-              {PLAN_TABS.map((t) => (
-                <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? 'ce-on' : undefined} onClick={() => setTab(t)}>
-                  {t}
-                  {t === 'Users' ? <span className="ce-muted"> {n(created.length)}</span> : null}
-                  {t === 'Workspaces' ? <span className="ce-muted"> {n(plan.workspaces.length)}</span> : null}
-                  {t === 'Saved views' ? <span className="ce-muted"> {n(plan.savedViews?.length ?? 0)}</span> : null}
-                  {t === 'Reports' ? <span className="ce-muted"> {n(plan.reports?.length ?? 0)}</span> : null}
-                  {t === 'Accounts' ? <span className="ce-muted"> {n(plan.accounts.length)}</span> : null}
-                </button>
-              ))}
+            {view?.stale?.length ? (
+              <div className="ce-box ce-box-amber ce-sm" title={view.stale.map((x) => `${x.kind}: ${x.label} (by ${x.by})`).join('\n')}>
+                ⚠ {n(view.stale.length)} review {view.stale.length === 1 ? 'edit no longer fits' : 'edits no longer fit'} the rebuilt plan and {view.stale.length === 1 ? 'is' : 'are'} not applied: {view.stale.map((x) => x.label).slice(0, 4).join(', ')}
+              </div>
+            ) : null}
+            <div className="ce-sections">
+              {(['setup', 'preconfig'] as const).map((sec) => {
+                const tabs = sec === 'setup' ? SETUP_TABS : PRECONFIG_TABS
+                const rv = reviewOf(sec)
+                const edits = editCount(tabs)
+                return (
+                  <div key={sec} className={`ce-section ce-section-${sec}`}>
+                    <div className="ce-section-head">
+                      <span className="ce-section-title">{SECTION_LABEL[sec]}</span>
+                      {edits ? <span className="ce-muted ce-sm">✎ {n(edits)} edited</span> : null}
+                      <span className="ce-count" />
+                      {rv ? (
+                        <span className="ce-approved ce-sm" title={when(rv.at)}>
+                          ✓ {rv.status === 'built' ? 'Built (simulated)' : 'Approved'} by {rv.by}
+                        </span>
+                      ) : null}
+                      <button type="button" className="btn btn-primary ce-sm" onClick={() => setApproving(sec)} title={`Confirm the ${SECTION_LABEL[sec]} is reviewed and ready to build`}>
+                        Reviewed &amp; Approved
+                      </button>
+                    </div>
+                    <div className="ce-seg" role="tablist" aria-label={SECTION_LABEL[sec]}>
+                      {tabs.map((t) => (
+                        <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? 'ce-on' : undefined} onClick={() => setTab(t)}>
+                          {t}
+                          {t === 'Users' ? <span className="ce-muted"> {n(created.length)}</span> : null}
+                          {t === 'Workspaces' ? <span className="ce-muted"> {n(plan.workspaces.filter((w) => !w.skip).length)}</span> : null}
+                          {t === 'Saved views' ? <span className="ce-muted"> {n(plan.savedViews?.length ?? 0)}</span> : null}
+                          {t === 'Reports' ? <span className="ce-muted"> {n(plan.reports?.length ?? 0)}</span> : null}
+                          {t === 'Accounts' ? <span className="ce-muted"> {n(plan.accounts.length)}</span> : null}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })}
             </div>
             <div className="ce-scroll ce-plan-body">
-              <PlanBody plan={plan} tab={tab} />
+              <PlanBody plan={plan} tab={tab} ctx={ctx} salesforce={view?.salesforce ?? []} />
             </div>
           </>
         )}
+        {approving ? <ApproveConfirm section={approving} client={client.name} me={view?.me ?? null} onYes={() => void approve(approving)} onClose={() => setApproving(null)} /> : null}
+        {after?.kind === 'soon' ? (
+          <ComingSoonPopup
+            onClose={() => {
+              setAfter(null)
+              setTick((t) => t + 1)
+            }}
+          />
+        ) : null}
+        {after?.kind === 'setup' ? (
+          <SetupProgress
+            clientId={client.id}
+            steps={after.steps}
+            onClose={() => {
+              setAfter(null)
+              setTick((t) => t + 1)
+            }}
+          />
+        ) : null}
       </div>
     </Modal>
   )
@@ -2584,37 +3313,42 @@ function SavedViewsTab({ plan, userName }: { plan: MigrationPlan; userName: Map<
 
 // ------------------------------------------------------------------ merging by hand
 
-function MergePopup({ client, onClose, onMerged }: { client: ClientRow; onClose: () => void; onMerged: () => void }) {
+function ClientPickPopup({ title, note, exclude, onPick, onClose }: { title: string; note: string; exclude: string[]; onPick: (target: ClientRow) => Promise<void>; onClose: () => void }) {
   const [q, setQ] = useState('')
   const [found, setFound] = useState<ClientRow[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const skip = exclude.join('|')
   useEffect(() => {
     if (q.trim().length < 2) return
     const t = setTimeout(() => {
-      get<{ rows: ClientRow[] }>({ op: 'clients', q, platform: 'all', sort: 'name', active: '0', internal: '1' }).then(
-        (r) => setFound(r.rows.filter((x) => x.id !== client.id).slice(0, 20)),
+      get<{ rows: ClientRow[] }>({ op: 'clients', q, platform: 'all', sort: 'name', active: '0', internal: '1', canada: '1' }).then(
+        (r) => setFound(r.rows.filter((x) => !skip.split('|').includes(x.id)).slice(0, 20)),
         (e) => setError((e as Error).message),
       )
     }, 250)
     return () => clearTimeout(t)
-  }, [q, client.id])
-  async function merge(target: ClientRow) {
+  }, [q, skip])
+  async function pick(target: ClientRow) {
+    setBusy(true)
+    setError(null)
     try {
-      await post({ op: 'merge', member: client.members[0]!.key, withMember: target.members[0]!.key })
-      onMerged()
+      await onPick(target)
     } catch (e) {
       setError((e as Error).message)
+      setBusy(false)
     }
   }
   return (
-    <Modal title={`Merge ${client.name} with…`} onClose={onClose}>
+    <Modal title={title} onClose={onClose}>
       <div className="ce-pop">
-        <p className="ce-muted">The merge is kept through refreshes. Split an account out again from the client&apos;s row.</p>
-        <input id="ce-merge-q" className="ce-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find the other client" aria-label="Find the other client" autoFocus />
+        <p className="ce-muted">{note}</p>
+        <input id="ce-merge-q" className="ce-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find the client" aria-label="Find the client" autoFocus />
         {error ? <p className="mr-said mr-bad">{error}</p> : null}
+        {busy ? <p className="ce-muted">Regrouping the client list…</p> : null}
         <div className="ce-merge-list">
           {(q.trim().length < 2 ? [] : found).map((c) => (
-            <button key={c.id} type="button" className="ce-merge-pick" onClick={() => void merge(c)}>
+            <button key={c.id} type="button" className="ce-merge-pick" disabled={busy} onClick={() => void pick(c)}>
               <b>{c.name}</b>
               <span className="ce-badges">
                 {c.platforms.map((p) => (
@@ -2627,5 +3361,28 @@ function MergePopup({ client, onClose, onMerged }: { client: ClientRow; onClose:
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** Money in short: $1.2M, $450K. */
+const money = (x: number) => (x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : x >= 1e3 ? `$${Math.round(x / 1e3)}K` : x ? `$${n(Math.round(x))}` : '—')
+
+/** A client's Salesforce accounts, in a line: owner, segment, line of business, ARR. */
+function SfLine({ sf }: { sf: ClientRow['salesforce'] }) {
+  if (!sf) return null
+  const tip = [`Salesforce (${sf.source}): ${n(sf.accounts)} account${sf.accounts === 1 ? '' : 's'}`, `Owner: ${sf.owners.join(', ') || '—'}`, `Segment: ${sf.segments.join(', ') || '—'}`, `Line of business: ${sf.lines.join(', ') || '—'}`].join('\n')
+  return (
+    <div className="ce-sf ce-sm" title={tip}>
+      <span className="ce-sf-tag">SF{sf.source === 'sandbox' ? ' sandbox' : ''}</span>
+      {sf.owners.length ? (
+        <span>
+          👤 {sf.owners.slice(0, 2).join(', ')}
+          {sf.owners.length > 2 ? ` +${sf.owners.length - 2}` : ''}
+        </span>
+      ) : null}
+      {sf.segments.length ? <span>{sf.segments[0]}</span> : null}
+      {sf.lines.length ? <span>{sf.lines[0]}</span> : null}
+      {sf.arr ? <b>{money(sf.arr)} ARR</b> : null}
+    </div>
   )
 }

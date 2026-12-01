@@ -9,6 +9,7 @@ import { ceAccounts, ceClients, ceJudgments, ceMagSearches, ceOverrides, ceRepor
 import { completeJson } from '@/lib/llm'
 import { clientIdOf, clientName, cluster, isCanadian, isInternal, links, type Ask, type Link, type MatchAccount, type Override } from './match'
 import { isHoldingFromList, listByMember } from './migration/list'
+import { sfSummaries, type SfSummary } from './salesforce'
 import { memberKey, parseMember, PLATFORMS, type Entitlements, type Platform, type Snapshot } from './types'
 
 const BATCH = 800
@@ -158,7 +159,7 @@ export async function buildClients(d: Database, opts: { useModel?: boolean; prog
   found.ask = found.ask.filter((l) => !apart(l))
   if (opts.useModel !== false && found.ask.length) await judge(d, found.ask, byKey, (done, total) => opts.progress?.('Asking the model about close calls', done, total))
   const judgments = new Map((await d.select().from(ceJudgments)).map((j) => [j.pair, { same: j.same, why: j.why }]))
-  const overrides: Override[] = (await d.select().from(ceOverrides).orderBy(ceOverrides.at, ceOverrides.id)).map((o) => ({ kind: o.kind === 'merge' ? 'merge' : 'split', member: o.member, withMember: o.withMember }))
+  const overrides: Override[] = (await d.select().from(ceOverrides).orderBy(ceOverrides.at, ceOverrides.id)).map((o) => ({ kind: o.kind === 'merge' || o.kind === 'move' ? o.kind : 'split', member: o.member, withMember: o.withMember }))
   const clusters = cluster(match.map((m) => m.key), found.links, judgments, found.ask, overrides)
 
   await opts.progress?.('Counting people across platforms')
@@ -275,6 +276,8 @@ export interface ClientRow {
   company: string | null
   members: Array<{ key: string; platform: Platform; accountId: string; name: string; active: boolean; users: number; activeUsers: number; reports: number; summary: string | null }>
   how: Link[]
+  /** Salesforce: owners, segment, line of business, ARR (salesforce.ts); null when none matched or not loaded. */
+  salesforce: SfSummary | null
 }
 
 export async function listClients(
@@ -318,6 +321,7 @@ export async function listClients(
   )
   const total = rows.length
   const page = rows.slice(o.offset ?? 0, (o.offset ?? 0) + (o.limit ?? 100))
+  const sf = await sfSummaries(d, page.map((c) => ({ id: c.clientId, members: c.members as string[] })))
   return {
     total,
     rows: page.map((c) => ({
@@ -336,6 +340,7 @@ export async function listClients(
       holding: isHoldingFromList(c.members as string[], byMember),
       company: c.company,
       how: c.how as Link[],
+      salesforce: sf.get(c.clientId) ?? null,
       members: (c.members as string[])
         .map((k) => {
           const a = acct.get(k)
@@ -411,11 +416,25 @@ export async function clientPeople(d: Database, clientId: string): Promise<{ nam
 
 const chunk = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n))
 
-/** A merge or split made on the page. Applied straight away, and kept for every later build. */
-export async function addOverride(d: Database, o: { kind: 'merge' | 'split'; member: string; withMember?: string | null; by: string | null }) {
-  if (!parseMember(o.member) || (o.kind === 'merge' && !parseMember(o.withMember ?? ''))) throw new Error('Unknown account.')
-  await d.insert(ceOverrides).values({ kind: o.kind, member: o.member, withMember: o.kind === 'merge' ? o.withMember! : null, by: o.by })
+type OverrideIn = { kind: 'merge' | 'split' | 'move'; member: string; withMember?: string | null; by: string | null }
+
+/** A merge, split or move made on the page. Applied straight away, and kept for every later build. */
+export async function addOverride(d: Database, o: OverrideIn) {
+  return addOverrides(d, [o])
+}
+
+/** Several at once (grouping many clients under one), with one rebuild of the client list. */
+export async function addOverrides(d: Database, list: OverrideIn[]) {
+  for (const o of list) if (!parseMember(o.member) || (o.kind !== 'split' && !parseMember(o.withMember ?? ''))) throw new Error('Unknown account.')
+  if (!list.length) return
+  await d.insert(ceOverrides).values(list.map((o) => ({ kind: o.kind, member: o.member, withMember: o.kind === 'split' ? null : o.withMember!, by: o.by })))
   return buildClients(d, { useModel: false })
+}
+
+/** A client's accounts ("platform:id"). */
+export async function clientMembers(d: Database, clientId: string): Promise<string[] | null> {
+  const [c] = await d.select({ members: ceClients.members }).from(ceClients).where(eq(ceClients.clientId, clientId)).limit(1)
+  return c ? (c.members as string[]) : null
 }
 
 export async function overrideCount(d: Database): Promise<number> {

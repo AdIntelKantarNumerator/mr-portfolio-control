@@ -14,8 +14,15 @@
  *   GET  ?op=profiles&user=<360 usr id>       a 360 user's reporting profiles, live
  *   GET  ?op=searches&user=<code>&accounts=<codes>  a Magnifier user's 2026 saved searches, live
  *   POST { op: 'refresh', platform }          start a refresh (360, Magnifier)
+ *   GET  ?op=gpc-search&set=&q=               Insights Studio entities by name, for a workspace (Prod ClickHouse)
  *   POST { op: 'merge', member, withMember }  put an account with another's client
  *   POST { op: 'split', member }              make an account its own client
+ *   POST { op: 'move', member, withMember }   move one account to another client
+ *   POST { op: 'group', clients, under }      put every account of these clients under another client
+ *   POST { op: 'plan-edit', client, kind, target, value }   an edit to a Migration Plan in review
+ *   POST { op: 'plan-revert', client, kind, target }        back to the recommendation
+ *   POST { op: 'plan-review', client, section }             "Reviewed & Approved" (setup | preconfig)
+ *   POST { op: 'setup-step', client, step }                 one step of building the client in Insights Studio
  *   POST { op: 'export', clients: [ids] }     the ticked clients and their users, as an Excel workbook
  *   POST { op: 'plan', client }               build (or rebuild) a client's Migration Plan now, in full
  *   POST { op: 'plans-refresh', client? }     admins: rebuild every plan, or one client's
@@ -37,7 +44,14 @@ import { liveProfiles } from '@/lib/client-eval/profiles'
 import { USAGE_FROM, usageMonths, videoAmpUsage } from '@/lib/client-eval/ratings-usage'
 import { liveSearches, mongoUrl } from '@/lib/client-eval/saved-searches'
 import { canRefreshHere, startRefresh } from '@/lib/client-eval/refresh'
-import { accountDetail, addOverride, clientPeople, listClients, sources } from '@/lib/client-eval/store'
+import { accountDetail, addOverride, addOverrides, clientMembers, clientPeople, listClients, sources } from '@/lib/client-eval/store'
+import { applyEdits, type EditKind } from '@/lib/client-eval/migration/edits'
+import { addReview, cleanEdit, EDIT_KINDS, readEdits, readReviews, revertEdit, saveEdit, type Section } from '@/lib/client-eval/migration/plan-edits'
+import { searchGpc } from '@/lib/client-eval/migration/gpc-search'
+import { SET_TYPE, type SetKey } from '@/lib/client-eval/migration/catalog'
+import { runSetupStep, SETUP_STEPS } from '@/lib/client-eval/migration/setup-steps'
+import { sfForMembers } from '@/lib/client-eval/salesforce'
+import { accountOfPlan } from '@/lib/client-eval/migration/mode'
 import { isPlatform, parseMember } from '@/lib/client-eval/types'
 
 export const runtime = 'nodejs'
@@ -111,12 +125,30 @@ export async function GET(req: Request) {
       ensurePlanner()
       const client = (u.get('client') ?? '').slice(0, 300)
       const view = await readPlan(client)
-      return NextResponse.json({ ...view, admin: who.isAdmin, planner: who.isAdmin ? await plannerStats() : null })
+      // Review edits are applied over the plan as built (migration/edits.ts).
+      const edits = view.plan ? await readEdits(db, client) : []
+      const edited = view.plan ? applyEdits(view.plan, edits) : null
+      // A holding company's account plan is one legacy account's.
+      const one = accountOfPlan(client)
+      const members = one ? [one] : await clientMembers(db, client)
+      return NextResponse.json({
+        ...view,
+        plan: edited?.plan ?? view.plan,
+        marks: edited?.marks ?? {},
+        edits,
+        stale: edited?.stale ?? [],
+        reviews: await readReviews(db, client),
+        salesforce: members ? await sfForMembers(db, members) : [],
+        me: who.name || who.email || null,
+        admin: who.isAdmin,
+        planner: who.isAdmin ? await plannerStats() : null,
+      })
     }
     if (op === 'plan-doc') {
-      const view = await readPlan((u.get('client') ?? '').slice(0, 300))
+      const client = (u.get('client') ?? '').slice(0, 300)
+      const view = await readPlan(client)
       if (!view.plan) return bad('That plan is not built yet.', 404)
-      const file = await planDocx(view.plan)
+      const file = await planDocx(applyEdits(view.plan, await readEdits(db, client)).plan)
       const name = `${view.plan.client.replace(/[^A-Za-z0-9 ._-]+/g, '').trim().slice(0, 80) || 'Client'} - Migration Plan ${view.plan.built.slice(0, 10)}.docx`
       return new Response(new Uint8Array(file), {
         headers: {
@@ -125,6 +157,11 @@ export async function GET(req: Request) {
           'cache-control': 'no-store',
         },
       })
+    }
+    if (op === 'gpc-search') {
+      const set = u.get('set') ?? ''
+      if (!(set in SET_TYPE)) return bad('Unknown list.')
+      return NextResponse.json({ hits: await searchGpc(set as SetKey, u.get('q') ?? '') })
     }
     if (op === 'reports') {
       const usr = Number(u.get('user'))
@@ -162,8 +199,23 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const who = await allowed()
   if (!who) return bad('Client Evaluation is not switched on for you.', 403)
-  const body = (await req.json().catch(() => ({}))) as { op?: string; platform?: string; member?: string; withMember?: string; clients?: unknown; client?: unknown }
+  const body = (await req.json().catch(() => ({}))) as {
+    op?: string
+    platform?: string
+    member?: string
+    withMember?: string
+    clients?: unknown
+    client?: unknown
+    under?: unknown
+    kind?: unknown
+    target?: unknown
+    value?: unknown
+    section?: unknown
+    step?: unknown
+  }
   const by = who.email || who.name || null
+  const byName = who.name || who.email || null
+  const clientOf = () => (typeof body.client === 'string' ? body.client.slice(0, 300) : '')
   try {
     if (body.op === 'export') {
       const ids = Array.isArray(body.clients) ? body.clients.filter((x): x is string => typeof x === 'string' && x.length <= 300) : []
@@ -193,6 +245,49 @@ export async function POST(req: Request) {
       if (!isPlatform(body.platform)) return bad('Unknown platform.')
       const r = await startRefresh(body.platform, by)
       return 'error' in r ? bad(r.error, 409) : NextResponse.json({ ok: true })
+    }
+    if (body.op === 'plan-edit' || body.op === 'plan-revert') {
+      const client = clientOf()
+      const kind = String(body.kind ?? '') as EditKind
+      const target = typeof body.target === 'string' ? body.target.slice(0, 300) : ''
+      if (!client || !EDIT_KINDS.includes(kind) || !target) return bad('Unknown edit.')
+      if (body.op === 'plan-revert') await revertEdit(db, client, kind, target)
+      else await saveEdit(db, client, kind, target, cleanEdit(kind, body.value), by, byName)
+      return NextResponse.json({ ok: true })
+    }
+    if (body.op === 'plan-review') {
+      const client = clientOf()
+      const section = body.section === 'setup' || body.section === 'preconfig' ? (body.section as Section) : null
+      if (!client || !section) return bad('Unknown review.')
+      await addReview(db, client, section, 'approved', by, byName)
+      return NextResponse.json({ ok: true, steps: section === 'setup' ? SETUP_STEPS : [] })
+    }
+    if (body.op === 'setup-step') {
+      const client = clientOf()
+      const step = SETUP_STEPS.find((s) => s.key === body.step)
+      if (!client || !step) return bad('Unknown step.')
+      const r = await runSetupStep(db, client, step.key)
+      if (r.ok && step.key === SETUP_STEPS.at(-1)!.key) await addReview(db, client, 'setup', 'built', by, byName, { steps: SETUP_STEPS.map((s) => s.key), simulated: true })
+      return NextResponse.json(r)
+    }
+    if (body.op === 'move') {
+      const member = String(body.member ?? '')
+      const withMember = String(body.withMember ?? '')
+      if (!parseMember(member) || !parseMember(withMember)) return bad('Unknown account.')
+      if (member === withMember) return bad('That is the same account.')
+      await addOverride(db, { kind: 'move', member, withMember, by })
+      return NextResponse.json({ ok: true })
+    }
+    if (body.op === 'group') {
+      const under = typeof body.under === 'string' ? body.under.slice(0, 300) : ''
+      const ids = Array.isArray(body.clients) ? body.clients.filter((x): x is string => typeof x === 'string' && x.length <= 300 && x !== under).slice(0, 300) : []
+      const target = await clientMembers(db, under)
+      if (!target?.length) return bad('Pick the client to group them under.')
+      if (!ids.length) return bad('Tick the clients to group.')
+      const list: Array<{ kind: 'merge'; member: string; withMember: string; by: string | null }> = []
+      for (const id of ids) for (const m of (await clientMembers(db, id)) ?? []) if (!target.includes(m)) list.push({ kind: 'merge', member: m, withMember: target[0]!, by })
+      await addOverrides(db, list)
+      return NextResponse.json({ ok: true, moved: list.length })
     }
     if (body.op === 'merge' || body.op === 'split') {
       const member = String(body.member ?? '')
