@@ -950,6 +950,42 @@ function TileIcon({ kind }: { kind: 'account' | 'media' | 'package' | 'advertise
 // ------------------------------------------------------------------ Migration Plan: the tabs
 
 /** A plan's tabs, drawn to be read at a glance: boxes, pills and icons, the reasons on hover (Scott, 24 November 2026). */
+/** The commercial team's Migration Account List behind the plan: cohort, approach, schedule (rules.ts). */
+function ListTile({ plan }: { plan: MigrationPlan }) {
+  const l = plan.migrationList
+  if (!l) return null
+  if (!l.accounts.length)
+    return (
+      <div className="ce-box ce-box-amber" title="No Salesforce account on the Competitive Intel Migration Account List was matched to this client. Packages come from its platforms alone.">
+        <span className="ce-big">Not on the Migration Account List</span>
+      </div>
+    )
+  const day = (d: string | null) => (d ? new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : 'TBD')
+  return (
+    <div className="ce-tile">
+      <h5>
+        <TileIcon kind="account" /> Migration Account List <span className="ce-muted ce-sm">rules of {day(l.rulesAsOf)}</span>
+      </h5>
+      <ul className="ce-tile-list">
+        {l.accounts.map((a) => (
+          <li key={a.sfdcId} title={[a.how ? `Matched: ${a.how}` : '', a.csm ? `CSM: ${a.csm}` : '', a.notes ?? ''].filter(Boolean).join(' · ')}>
+            <b>{a.name}</b> <span className="ce-badge ce-360">{a.cohort}</span>
+            {a.approach ? <span className="ce-badge ce-magnifier">{a.approach}</span> : null}
+            {a.dataConcern ? <span className="ce-badge ce-warn">Data concern</span> : null}
+            {a.accountSwitching ? <span className="ce-badge ce-classic">Account switching</span> : null}
+            <div className="ce-muted ce-sm">
+              {a.platforms} · ready {day(a.readyDate)}
+              {a.gatedBy && a.readyDate ? ` (${a.gatedBy})` : ''}
+              {a.weeks ? ` · ${n(a.weeks)} weeks` : ''}
+              {a.complete ? ` · done ${day(a.complete)}` : ''}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
   const accountName = new Map(plan.accounts.map((a) => [a.key, a.name]))
   const userName = new Map(plan.users.map((u) => [u.key, u.name]))
@@ -991,7 +1027,7 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
         </div>
         {plan.mode && plan.mode.kind !== 'standard' ? (
           <div className="ce-box ce-box-blue" title={plan.mode.why}>
-            <span className="ce-big">{plan.mode.kind === 'holding' ? '🏢 Agency holding company: an account per agency, access kept' : '📍 One account, a workspace per market'}</span>
+            <span className="ce-big">{plan.mode.kind === 'holding' ? '🏢 Holdco: an account per agency, access kept' : '📍 One account, a workspace per market'}</span>
           </div>
         ) : null}
         <ul className="ce-plan-list">
@@ -999,6 +1035,7 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
             <li key={i}>{s}</li>
           ))}
         </ul>
+        <ListTile plan={plan} />
         {plan.review.issues.length ? (
           <div className="ce-box ce-box-amber">
             <span className="ce-big">⚠ Review</span>

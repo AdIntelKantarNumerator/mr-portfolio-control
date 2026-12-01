@@ -449,6 +449,13 @@
       "when": 1795786900000,
       "tag": "0063_client_eval_mag_searches",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1795787000000,
+      "tag": "0064_client_eval_migration_list",
+      "breakpoints": true
     }
   ]
 }

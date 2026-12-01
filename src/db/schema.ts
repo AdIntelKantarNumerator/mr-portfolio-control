@@ -2697,6 +2697,22 @@ export const ceOfflineReports = pgTable('ce_offline_reports', {
 })
 
 /**
+ * The Competitive Intel Migration Account List (Scott, 1 December 2026): one row per Salesforce account on the
+ * commercial team's sheet, with the inputs its migration rules read (lib/client-eval/migration/rules.ts) and the
+ * Client Evaluation accounts it was matched to. Replaced whole by `npm run load:migration-list` (drizzle/0064).
+ */
+export const ceMigrationList = pgTable('ce_migration_list', {
+  sfdcId: text('sfdc_id').primaryKey(),
+  name: text('name').notNull(),
+  /** rules.ts ListAccount */
+  account: jsonb('account').notNull(),
+  /** Client Evaluation accounts, "platform:id". Empty when the account was not found. */
+  members: jsonb('members').notNull().default([]),
+  how: text('how'),
+  loadedAt: timestamp('loaded_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
  * Every Magnifier saved search of an account in the snapshot, with its migration tier (Scott, 1 December 2026; the
  * "Magnifier Saved Searches and Alerts - Migration Analysis" sheet) and its alerts: lib/client-eval/search-tiers.ts.
  * Rewritten on each Magnifier refresh. Tiers 1 and 2 migrate, per owner.

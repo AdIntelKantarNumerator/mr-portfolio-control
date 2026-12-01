@@ -23,7 +23,8 @@ import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { ceAccounts, ceClients, ceJobs, cePlans, ceSources } from '@/db/schema'
 import { buildPlan, inputsHash, planSubject } from './build'
-import { accountPlanId, isHoldingClient } from './mode'
+import { isHoldingFromList, listByMember } from './list'
+import { accountPlanId } from './mode'
 import type { MigrationPlan } from './types'
 
 const PAUSE_MS = 5_000
@@ -174,11 +175,13 @@ async function seed() {
     .select({ id: ceClients.clientId, name: ceClients.name, company: ceClients.company, members: ceClients.members, platforms: ceClients.platforms, activeUsers: ceClients.activeUsers, logins30: ceClients.logins30 })
     .from(ceClients)
     .where(and(eq(ceClients.active, true), eq(ceClients.internal, false), eq(ceClients.canada, false)))
-  // Big ad agencies are planned account by account (Scott, 24 November 2026): a full plan for each of their
+  // Holding companies are planned account by account (Scott, 24 November 2026): a full plan for each of their
   // active accounts with users, none for the client; a client plan left from before is dropped, and so is an account
-  // plan whose client is no longer one.
-  const accts = new Map((await db.select({ platform: ceAccounts.platform, id: ceAccounts.accountId, active: ceAccounts.active, activeUsers: ceAccounts.activeUsers, summary: ceAccounts.summary }).from(ceAccounts)).map((a) => [`${a.platform}:${a.id}`, a]))
-  const holding = rows.filter((c) => isHoldingClient(c.name, (c.members as string[]).map((m) => accts.get(m)).filter((a) => !!a)))
+  // plan whose client is no longer one. Which clients are holding companies is the Migration Account List's Holdcos
+  // cohort (rules.ts; Scott, 1 December 2026), no longer a guess from agency names.
+  const accts = new Map((await db.select({ platform: ceAccounts.platform, id: ceAccounts.accountId, active: ceAccounts.active, activeUsers: ceAccounts.activeUsers }).from(ceAccounts)).map((a) => [`${a.platform}:${a.id}`, a]))
+  const byMember = await listByMember(db)
+  const holding = rows.filter((c) => isHoldingFromList(c.members as string[], byMember))
   const holdingIds = holding.map((c) => c.id)
   for (let i = 0; i < holdingIds.length; i += 500) await db.delete(cePlans).where(inArray(cePlans.clientId, holdingIds.slice(i, i + 500)))
   const holdingMembers = new Set(holding.flatMap((c) => (c.members as string[]).map(accountPlanId)))

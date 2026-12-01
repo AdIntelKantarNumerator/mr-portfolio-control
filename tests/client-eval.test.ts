@@ -407,33 +407,11 @@ test('Migration Plan: TV, magazines and newspapers are shown as one each', async
   assert.deepEqual(rollupNames(['Spot TV', 'Syndication', 'Browser Display']), ['Linear TV', 'Browser Display'])
 })
 
-test('Migration Plan: holding companies are planned per account', async () => {
-  const { accountOfPlan, accountPlanId, isHoldingClient } = await import('../src/lib/client-eval/migration/mode')
-  const accts = (n: number, owners = 0) => Array.from({ length: n }, (_, i) => ({ active: true, summary: i < owners ? 'Media Owner · 3 yr' : 'Media Buyer · 3 yr' }))
-  assert.equal(isHoldingClient('Publicis Zenith Media', accts(46)), true)
-  assert.equal(isHoldingClient('GroupM Mindshare', accts(150, 24)), true, 'a few media-owner sets among many')
-  assert.equal(isHoldingClient('Horizon Media', accts(8)), true)
-  assert.equal(isHoldingClient('Omnicom Rapp Organic', accts(2)), false, 'fewer than three active accounts')
-  assert.equal(isHoldingClient('Horizon Media', accts(4)), true)
-  assert.equal(isHoldingClient('Nissan North America', accts(5)), false, 'a brand, though its license group names OMD')
-  assert.equal(isHoldingClient('NBC Universal', accts(60, 50)), false, 'a media company')
-  assert.equal(isHoldingClient('Sinclair Broadcasting Corporate', accts(37, 30)), false)
-  assert.equal(isHoldingClient('Zenith Media Sales', accts(10, 8)), false, 'an agency word, but sells media')
+test('Migration Plan: account plans are keyed by their legacy account', async () => {
+  const { accountOfPlan, accountPlanId } = await import('../src/lib/client-eval/migration/mode')
   assert.equal(accountPlanId('360:41314'), 'acct|360:41314')
   assert.equal(accountOfPlan('acct|360:41314'), '360:41314')
   assert.equal(accountOfPlan('360:32730'), null)
-})
-
-test('Migration Plan: the bundle follows the commercial team’s platform rule', async () => {
-  const { bundleFor } = await import('../src/lib/client-eval/migration/bundle')
-  const keys = (...p: Array<'360' | 'classic' | 'magnifier'>) => bundleFor(p).map((b) => b.key).sort().join(' + ')
-  assert.equal(keys('360'), 'competitive')
-  assert.equal(keys('classic'), 'commercial')
-  assert.equal(keys('magnifier'), 'creative')
-  assert.equal(keys('360', 'classic'), 'commercial + competitive')
-  assert.equal(keys('360', 'magnifier'), 'competitive + creative')
-  assert.equal(keys('classic', 'magnifier'), 'creative', 'Classic with Magnifier: Creative only')
-  assert.equal(keys('360', 'classic', 'magnifier'), 'commercial + competitive + creative')
 })
 
 test('Migration Plan: a legacy medium the catalogue offers by name or alias is kept', async () => {

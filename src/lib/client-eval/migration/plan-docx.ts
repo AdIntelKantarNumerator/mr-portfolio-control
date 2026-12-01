@@ -44,6 +44,19 @@ export async function planDocx(plan: MigrationPlan): Promise<Buffer> {
     out.push(p(`Not migrated (${plan.notMigrated.length})`, { bold: true }))
     for (const x of plan.notMigrated) out.push(bullet(`${x.name} (${PLATFORM_LABEL[x.platform]}): ${x.why}`))
   }
+  if (plan.migrationList) {
+    const l = plan.migrationList
+    out.push(p('Migration Account List', { bold: true }))
+    if (!l.accounts.length) out.push(bullet('Not on the list: no Salesforce account matched. Packages come from its platforms alone.'))
+    for (const x of l.accounts)
+      out.push(
+        bullet(
+          [`${x.name}: cohort ${x.cohort}`, x.approach, x.platforms, `ready ${x.readyDate ?? 'TBD'}${x.gatedBy && x.readyDate ? ` (${x.gatedBy})` : ''}`, x.weeks ? `${x.weeks} weeks` : null, x.dataConcern ? 'data concern' : null, x.accountSwitching ? 'account switching' : null]
+            .filter(Boolean)
+            .join('; ') + '.',
+        ),
+      )
+  }
   out.push(p(`Review: ${plan.review.verdict === 'ok' ? 'no issues found' : plan.review.verdict === 'problem' ? 'problems to resolve' : 'points to check'}.`, { bold: true }))
   for (const i of plan.review.issues) out.push(bullet(i))
 

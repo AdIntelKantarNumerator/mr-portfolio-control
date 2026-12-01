@@ -2651,6 +2651,7 @@ button.ce-badge { cursor: pointer; }
 .ce-360 { background: var(--blue-bg); color: var(--blue); }
 .ce-classic { background: var(--violet-bg, var(--slate-bg)); color: var(--violet, var(--slate)); }
 .ce-magnifier { background: var(--green-bg); color: var(--green); }
+.ce-warn { background: var(--amber-bg); color: var(--amber); }
 .ce-badges { display: flex; gap: 4px; flex-wrap: wrap; }
 .ce-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .ce-search { flex: 1 1 240px; min-width: 0; max-width: 420px; }

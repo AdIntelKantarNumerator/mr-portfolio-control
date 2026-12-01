@@ -8,7 +8,7 @@ import type { Database } from '@/db/client'
 import { ceAccounts, ceClients, ceJudgments, ceMagSearches, ceOverrides, ceReports, ceSources, ceUsers } from '@/db/schema'
 import { completeJson } from '@/lib/llm'
 import { clientIdOf, clientName, cluster, isCanadian, isInternal, links, type Ask, type Link, type MatchAccount, type Override } from './match'
-import { isHoldingClient } from './migration/mode'
+import { isHoldingFromList, listByMember } from './migration/list'
 import { memberKey, parseMember, PLATFORMS, type Entitlements, type Platform, type Snapshot } from './types'
 
 const BATCH = 800
@@ -285,6 +285,8 @@ export async function listClients(
   const needle = (o.q ?? '').trim().toLowerCase()
   const accts = await d.select({ platform: ceAccounts.platform, accountId: ceAccounts.accountId, name: ceAccounts.name, company: ceAccounts.company, active: ceAccounts.active, users: ceAccounts.users, activeUsers: ceAccounts.activeUsers, reports: ceAccounts.reports, summary: ceAccounts.summary }).from(ceAccounts)
   const acct = new Map(accts.map((a) => [memberKey(a.platform as Platform, a.accountId), a]))
+  // Holding companies: the Migration Account List's Holdcos cohort (migration/list.ts).
+  const byMember = await listByMember(d)
   const mreports = new Map<string, string[]>()
   for (const r of await d.select({ accountId: ceReports.accountId, reportId: ceReports.reportId }).from(ceReports).where(eq(ceReports.platform, 'magnifier')))
     (mreports.get(r.accountId) ?? mreports.set(r.accountId, []).get(r.accountId)!).push(r.reportId)
@@ -331,7 +333,7 @@ export async function listClients(
       active: c.active,
       internal: c.internal,
       canada: c.canada,
-      holding: isHoldingClient(c.name, (c.members as string[]).map((k) => acct.get(k)).filter((a) => !!a)),
+      holding: isHoldingFromList(c.members as string[], byMember),
       company: c.company,
       how: c.how as Link[],
       members: (c.members as string[])

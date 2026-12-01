@@ -34,7 +34,8 @@ import { accountSearches, mongoUrl } from '../saved-searches'
 import { migratesAsAlert, type Tier } from '../search-tiers'
 import { isStaff } from '../match'
 import { premiumNote } from './premium'
-import { bundleFor } from './bundle'
+import { listRowsFor, type ListRow } from './list'
+import { COHORT_LABEL, cohortOf, fullPlatforms, isHoldco, planPackages, RULES_AS_OF } from './rules'
 import { accountOfPlan, planMode, type PlanMode } from './mode'
 import { currentMedia, mediaChange, type MediaChange } from '../media-map'
 import { ratingsRunsBySet } from '../ratings-usage'
@@ -42,7 +43,7 @@ import { clientPeople, type PersonRow } from '../store'
 import { parseMember, PLATFORM_LABEL, PLATFORMS, type Ent360, type EntClassic, type EntMagnifier, type Entitlements, type Platform } from '../types'
 import { readMatches, saveMatches } from './matches'
 import { ACCOUNT_TYPE_LABEL, catalogName, COUNTRIES, ENTITY_TYPE, MEDIA, packageByKey, PREMIUM_MEDIA, rollupMedia, rollupNames, SET_LABEL, type AccountType, type CountryCode, type SetKey } from './catalog'
-import { PLAN_VERSION, type MigrationPlan, type PlanAccount, type PlanReport, type PlanSavedView, type PlanUser, type PlanWorkspace, type PlanWorkspaceItem } from './types'
+import { PLAN_VERSION, type MigrationPlan, type PlanAccount, type PlanListInfo, type PlanReport, type PlanSavedView, type PlanUser, type PlanWorkspace, type PlanWorkspaceItem } from './types'
 
 export type PlanProgress = (step: string) => Promise<void> | void
 
@@ -138,7 +139,9 @@ export async function inputsHash(d: Database, clientId: string): Promise<string 
   const c = await planSubject(d, clientId)
   if (!c) return null
   const members = [...(c.members as string[])].sort()
-  const h = createHash('sha1').update(`v${PLAN_VERSION}|${c.name}|${members.join(',')}`)
+  const h = createHash('sha1').update(`v${PLAN_VERSION}|rules ${RULES_AS_OF}|${c.name}|${members.join(',')}`)
+  // The Migration Account List rows behind it: a new copy of the sheet that changes them rebuilds the plan.
+  for (const r of await listRowsFor(d, members)) h.update(`|list:${r.sfdcId}:${JSON.stringify(r.account)}:${r.members.join(',')}`)
   const cutoff = monthsAgo(RECENT_MONTHS)
   for (const p of PLATFORMS) {
     const ids = members.map(parseMember).filter((m) => m?.platform === p).map((m) => m!.accountId)
@@ -475,7 +478,7 @@ async function offlineByAccount(d: Database, groups: Group[], people: PersonRow[
   return out
 }
 
-function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number; videoamp: number }> | null, offline: OfflineEvidence | null, grants: Map<string, MagnifierGrant>): PlanAccount {
+function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number; videoamp: number }> | null, grants: Map<string, MagnifierGrant>, rules: ReturnType<typeof planPackages>): PlanAccount {
   const feats = features(g.members)
   const has = (re: RegExp) => feats.find((f) => re.test(f))
   const packages: PlanAccount['packages'] = []
@@ -483,16 +486,9 @@ function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number
     const p = packageByKey.get(key)!
     if (!packages.some((x) => x.key === key)) packages.push({ key, name: p.name, kind: p.kind, why, ...(starting ? { starting: true } : {}) })
   }
-  // The bundle: the commercial team's rule, platform by platform (bundle.ts). It replaces the earlier guesses from
-  // account type and features (a publisher getting Commercial; Classic getting Competitive).
-  const from = new Set(g.members.map((a) => a.platform))
-  for (const b of bundleFor(from)) add(b.key, b.why, true)
-  // Offline reports are spend reports: a client that receives them gets Competitive too (Scott, 24 November 2026).
-  if (offline)
-    add(
-      'competitive',
-      `Receives Magnifier offline reports: ${offline.people} ${offline.people === 1 ? 'person' : 'people'} downloaded one in 2026${offline.example ? ` ("${offline.example}")` : ''}, last on ${offline.last}.`,
-    )
+  // Commercial, Competitive and Creative: the commercial team's Migration Rules (rules.ts; Scott, 1 December 2026),
+  // read from the Migration Account List accounts behind this account, which replace every earlier rule here.
+  for (const p of rules.packages) add(p.key, p.why, true)
   const sports = has(/sports module/i)
   if (sports) add('sports', `Uses the ${sports} today.`)
   const sponsor = has(/sponsorship/i)
@@ -1044,7 +1040,18 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   const offline = await offlineByAccount(d, groups, people, notes)
   // Magnifier's RELs become GPC categories (full plans: it reads Databricks).
   const grants = opts.depth === 'full' ? await magnifierGrants(groups.flatMap((g) => g.members), progress, notes) : new Map<string, MagnifierGrant>()
-  const accounts = groups.map((g, i) => accountPlan(g, i, ratings, offline.get(i) ?? null, grants))
+  // The Migration Account List: each account's Salesforce accounts, those matched to its own legacy accounts, else
+  // the client's (an account plan of a holding company falls back to its client's).
+  await progress('Reading the Migration Account List')
+  let listRows = await listRowsFor(d, c.members)
+  if (!listRows.length && c.account) listRows = await listRowsFor(d, (await planSubject(d, c.clientId))?.members ?? [])
+  const rowsOf = (g: Group): ListRow[] => {
+    const keys = new Set(g.members.map((a) => a.key))
+    const own = listRows.filter((r) => r.members.some((m) => keys.has(m)))
+    return own.length ? own : listRows
+  }
+  const rulesOf = groups.map((g) => planPackages(rowsOf(g).map((r) => r.account), g.members.map((a) => a.platform)))
+  const accounts = groups.map((g, i) => accountPlan(g, i, ratings, grants, rulesOf[i]!))
 
   const users = usersPlan(people, accounts, now)
   for (const a of accounts) a.seats = users.filter((u) => u.create.value && u.account === a.key).length
@@ -1349,6 +1356,30 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   const inactive = notMigrated.length - dormant.length
   if (inactive) checklist.push(`${inactive} inactive legacy ${inactive === 1 ? 'account is' : 'accounts are'} not migrated.`)
   if (mode === 'holding') checklist.push('Set each account’s advertiser and category access in Insights Studio from its limits, so no team sees another’s data (Creative Intel included).')
+  // The Migration Account List (rules.ts): what its rules leave for a person to decide, and its flags.
+  if (!listRows.length) checklist.push('Not on the Migration Account List (no Salesforce account matched): its packages come from its platforms alone. Check whether it has ARR; accounts with none are removed from the list.')
+  for (const x of [...new Set(rulesOf.flatMap((r) => r.caveats))]) checklist.push(x)
+  // Where Salesforce (the list) and the platforms disagree, the list decides; say so, so someone checks it.
+  const LIST_FIELD = { '360': 'p360', classic: 'classic', magnifier: 'magnifier' } as const
+  groups.forEach((g) => {
+    const rows = rowsOf(g)
+    if (!rows.length) return
+    const used = [...new Set(g.members.filter((a) => a.active).map((a) => a.platform))]
+    const missing = used.filter((p) => !rows.some((r) => r.account[LIST_FIELD[p]] === 'Y'))
+    if (missing.length)
+      checklist.push(
+        `${g.name}: active on ${missing.map((p) => PLATFORM_LABEL[p]).join(' and ')} here, but the Migration Account List (Salesforce) shows no full ${missing.length === 1 ? 'platform' : 'platforms'} there, so the rules give ${missing.length === 1 ? 'it' : 'them'} no package. Confirm with the account owner.`,
+      )
+  })
+  const concern = listRows.filter((r) => r.account.dataConcern)
+  if (concern.length) checklist.push(`Data concern (a data or taxonomy case in the last 12 months${concern.length < listRows.length ? `: ${concern.map((r) => r.account.name).join(', ')}` : ''}): walk the open issues before cutover.`)
+  if (listRows.some((r) => r.account.accountSwitching)) checklist.push('Account switching: holdco or OBO account, so it needs the account switcher and a multi-entity setup.')
+  for (const r of listRows) if (r.account.notes) checklist.push(`${r.account.name} (Migration Account List): ${r.account.notes}`)
+  groups.forEach((g, i) => {
+    const o = offline.get(i)
+    if (o && !accounts[i]!.packages.some((p) => p.key === 'competitive'))
+      checklist.push(`${accounts[i]!.name}: ${o.people} ${o.people === 1 ? 'person' : 'people'} downloaded Magnifier offline (spend) reports in 2026${o.example ? ` ("${o.example}")` : ''}, but the migration rules give no Competitive. Confirm.`)
+  })
 
   // Which advertisers the Impact Deck leads with.
   const deckFocus: MigrationPlan['deckFocus'] = []
@@ -1374,6 +1405,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
     mode: { kind: mode, why: modeWhy },
     grouping,
     notMigrated,
+    migrationList: listInfo(listRows),
     workspaces,
     savedViews,
     searchesLeft,
@@ -1392,6 +1424,36 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   return plan
 }
 
+
+function listInfo(rows: ListRow[]): PlanListInfo {
+  const PL = { p360: '360', classic: 'Classic', winmo: 'Winmo', magnifier: 'Magnifier' } as const
+  return {
+    rulesAsOf: RULES_AS_OF,
+    accounts: rows.map(({ account: a, how }) => ({
+      sfdcId: a.sfdcId,
+      name: a.name,
+      type: a.type,
+      tier: a.tier,
+      arr: a.arr,
+      cohort: COHORT_LABEL[cohortOf(a)],
+      holdco: isHoldco(a),
+      platforms:
+        [...fullPlatforms(a).map((k) => PL[k]), ...(['p360', 'classic'] as const).filter((k) => a[k] === 'Media Add-On').map((k) => `${PL[k]} (media add-on)`), ...(a.dataFeed ? ['Data feed'] : [])].join(', ') || 'None',
+      dataConcern: a.dataConcern,
+      accountSwitching: a.accountSwitching,
+      readyDate: a.readyDate,
+      gatedBy: a.gatedBy,
+      usersToMigrate: a.usersToMigrate,
+      weeks: a.weeks,
+      complete: a.complete,
+      migrationTier: a.migrationTier,
+      approach: a.approach,
+      csm: a.csm,
+      notes: a.notes,
+      how,
+    })),
+  }
+}
 
 function computedSummary(p: MigrationPlan): string[] {
   const out = [`${p.accounts.length} Insights Studio ${p.accounts.length === 1 ? 'account' : 'accounts'} under ${p.organization.name}.`]

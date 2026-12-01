@@ -8,7 +8,7 @@ import type { Platform } from '../types'
 import type { SearchAlert, Tier } from '../tier-labels'
 import type { AccountType, CountryCode, Role, SetKey } from './catalog'
 
-export const PLAN_VERSION = 2
+export const PLAN_VERSION = 3
 
 /** A choice and why it was made. */
 export interface Reasoned<T> {
@@ -130,6 +130,35 @@ export interface PlanImpact {
   notInV1: string[]
 }
 
+export interface PlanListInfo {
+  /** rules.ts RULES_AS_OF. */
+  rulesAsOf: string
+  accounts: Array<{
+    sfdcId: string
+    name: string
+    type: string | null
+    tier: string | null
+    arr: number
+    /** rules.ts COHORT_LABEL. */
+    cohort: string
+    holdco: boolean
+    platforms: string
+    dataConcern: boolean
+    accountSwitching: boolean
+    readyDate: string | null
+    gatedBy: string | null
+    usersToMigrate: number | null
+    weeks: number | null
+    complete: string | null
+    migrationTier: string | null
+    approach: string | null
+    csm: string | null
+    notes: string | null
+    /** How it was matched to Client Evaluation. */
+    how: string | null
+  }>
+}
+
 export interface PlanReview {
   verdict: 'ok' | 'check' | 'problem'
   issues: string[]
@@ -159,6 +188,11 @@ export interface MigrationPlan {
   reports?: PlanReport[]
   /** Magnifier saved searches on the plan's accounts that do not migrate, by tier, with the alerts on them (1 December 2026). */
   searchesLeft?: Array<{ tier: Tier; searches: number; alerts: number }>
+  /**
+   * The commercial team's Migration Account List behind the plan (1 December 2026): its Salesforce accounts, with
+   * the cohort the rules give and the sheet's schedule. Absent on older plans; empty accounts when not on the list.
+   */
+  migrationList?: PlanListInfo
   impact: PlanImpact
   checklist: string[]
   review: PlanReview
