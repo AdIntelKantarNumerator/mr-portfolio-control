@@ -5,6 +5,7 @@
  */
 import type { MediaChange } from '../media-map'
 import type { Platform } from '../types'
+import type { SearchAlert, Tier } from '../tier-labels'
 import type { AccountType, CountryCode, Role, SetKey } from './catalog'
 
 export const PLAN_VERSION = 2
@@ -83,8 +84,9 @@ export interface PlanWorkspace {
 }
 
 /**
- * A Magnifier saved search saved or updated in 2026, to recreate as an Insights Studio saved view (Creative
- * Intel keeps saved views as isappdata.dashboard rows of type 4; Insights Studio has no "saved searches").
+ * A Magnifier saved search to recreate as an Insights Studio saved view (Creative Intel keeps saved views as
+ * isappdata.dashboard rows of type 4; Insights Studio has no "saved searches"). Since 1 December 2026 only tiers 1
+ * and 2 migrate (search-tiers.ts), one per owner; before, every search saved or updated in 2026.
  */
 export interface PlanSavedView {
   key: string
@@ -100,6 +102,11 @@ export interface PlanSavedView {
   updated: string | null
   filters: Array<{ label: string; items: string[]; excluded: string[]; total: number }>
   media: string[]
+  tier?: Tier
+  why?: string
+  lastActivity?: string | null
+  /** Its Magnifier alerts. One running on schedule is recreated as an Insights Studio alert, once those exist. */
+  alerts?: SearchAlert[]
 }
 
 /**
@@ -150,6 +157,8 @@ export interface MigrationPlan {
   savedViews?: PlanSavedView[]
   /** 360 reports used in 2026; absent on plans built before 24 November 2026. */
   reports?: PlanReport[]
+  /** Magnifier saved searches on the plan's accounts that do not migrate, by tier, with the alerts on them (1 December 2026). */
+  searchesLeft?: Array<{ tier: Tier; searches: number; alerts: number }>
   impact: PlanImpact
   checklist: string[]
   review: PlanReview

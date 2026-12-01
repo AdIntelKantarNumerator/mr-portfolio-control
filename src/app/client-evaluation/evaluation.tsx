@@ -14,7 +14,8 @@ import type { UsageClient } from '@/lib/client-eval/ratings-usage'
 import type { InactiveAccount } from '@/lib/client-eval/inactive'
 import { ACCOUNT_TYPE_LABEL, ENTITY_TYPE, rollupMedia, rollupNames, SET_LABEL } from '@/lib/client-eval/migration/catalog'
 import { accountPlanId } from '@/lib/client-eval/migration/mode'
-import type { MigrationPlan } from '@/lib/client-eval/migration/types'
+import type { MigrationPlan, PlanSavedView } from '@/lib/client-eval/migration/types'
+import { migratesAsAlert, TIER_LABEL, TIER_SHORT, type SearchAlert, type Tier } from '@/lib/client-eval/tier-labels'
 import { csvField } from '@/lib/client-eval/csv'
 import type { ClientRow, PersonRow, SourceInfo } from '@/lib/client-eval/store'
 import { memberKey, PLATFORM_LABEL, PLATFORMS, SNAPSHOT_ONLY, type Ent360, type EntClassic, type EntMagnifier, type Entitlements, type Platform } from '@/lib/client-eval/types'
@@ -428,7 +429,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
                         </button>
                       ) : null}
                       {c.magnifierSearches ? (
-                        <button type="button" className="ce-pill" onClick={() => push({ kind: 'people', client: c, platform: 'magnifier' })} title="Magnifier searches saved or updated in 2026: open a person's searches">
+                        <button type="button" className="ce-pill" onClick={() => push({ kind: 'people', client: c, platform: 'magnifier' })} title="Magnifier saved searches to migrate (an alert running, or activity in 90 days): open a person's searches">
                           <Badge p="magnifier" /> {n(c.magnifierSearches)} searches ›
                         </button>
                       ) : null}
@@ -671,8 +672,8 @@ function PeoplePopup({
                       {p.accounts
                         .filter((a) => a.platform === 'magnifier' && a.reports > 0)
                         .map((a) => (
-                          <button key={`ms:${a.accountId}:${a.userId}`} type="button" className="ce-pill" onClick={() => onSearches(a.userId, a.accountId, p.name)} title={`Searches ${p.name} saved or updated in 2026 on ${a.accountName}`}>
-                            <Badge p="magnifier" /> {n(a.reports)} saved search{a.reports === 1 ? '' : 'es'} ›
+                          <button key={`ms:${a.accountId}:${a.userId}`} type="button" className="ce-pill" onClick={() => onSearches(a.userId, a.accountId, p.name)} title={`${p.name}'s saved searches on ${a.accountName}: ${n(a.reports)} to migrate. Open to see every tier and the alerts.`}>
+                            <Badge p="magnifier" /> {n(a.reports)} to migrate ›
                           </button>
                         ))}
                       {!p.accounts.some((a) => (a.platform !== 'classic' && a.reports > 0) || (a.platform === 'magnifier' && a.accountReports > 0)) ? <span className="ce-muted">—</span> : null}
@@ -1171,7 +1172,7 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
                   <summary className="ce-big" title={a.coverage.widened.join('\n')}>
                     {restrictionLabel(a.coverage.widened)}
                   </summary>
-                  <div className="ce-sm ce-muted">The account sees everything; workspaces keep each user's focus. What they had:</div>
+                  <div className="ce-sm ce-muted">The account sees everything; workspaces keep each user&apos;s focus. What they had:</div>
                   <ul className="ce-tile-list">
                     {a.coverage.widened.map((w, i) => (
                       <li key={i}>{w}</li>
@@ -1298,35 +1299,7 @@ function PlanBody({ plan, tab }: { plan: MigrationPlan; tab: PlanTab }) {
     )
   }
 
-  if (tab === 'Saved views')
-    return plan.savedViews?.length ? (
-      <div className="ce-table">
-        <p className="ce-muted ce-sm">Magnifier saved searches from 2026, recreated as Insights Studio saved views. Hover for their filters.</p>
-        <table className="dtable">
-          <thead>
-            <tr>
-              <th>Saved search</th>
-              <th>Person</th>
-              <th>Updated</th>
-            </tr>
-          </thead>
-          <tbody>
-            {plan.savedViews.slice(0, 500).map((v) => (
-              <tr key={v.key}>
-                <td title={[v.period, v.keyword ? `keyword "${v.keyword}"` : null, v.media.length ? v.media.join(', ') : null, ...v.filters.map((f) => `${f.label}: ${f.items.slice(0, 8).join(', ')}${f.total > 8 ? ` +${f.total - 8}` : ''}`)].filter(Boolean).join('\n') || 'No filters'}>
-                  ◆ {v.title} {v.shared ? <span className="ce-pill ce-sm">shared</span> : null}
-                </td>
-                <td>{userName.get(v.user) ?? v.user}</td>
-                <td className="ce-date">{v.updated ?? ''}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {plan.savedViews.length > 500 ? <p className="ce-muted ce-sm">Showing 500 of {n(plan.savedViews.length)}. The Word document has them all.</p> : null}
-      </div>
-    ) : (
-      <p className="ce-muted">{plan.savedViews ? 'No Magnifier saved searches from 2026 for the users created.' : 'Rebuild the plan to see saved searches.'}</p>
-    )
+  if (tab === 'Saved views') return <SavedViewsTab plan={plan} userName={userName} />
 
   if (tab === 'Reports')
     return plan.reports?.length ? (
@@ -2326,42 +2299,117 @@ interface SearchView {
   saved: string | null
   updated: string | null
   rel: ReadableRel
+  tier?: Tier
+  why?: string
+  lastActivity?: string | null
+  alerts?: SearchAlert[]
+}
+
+const TIERS: Tier[] = [1, 2, 3, 4, 5]
+type TierFilter = Tier | 'migrate' | 'alerts' | 'all'
+
+function TierBadge({ tier, why }: { tier?: Tier; why?: string }) {
+  if (!tier) return null
+  return (
+    <span className={`ce-tier ce-t${tier}`} title={`${TIER_LABEL[tier]}${why ? `\n${why}` : ''}`}>
+      {tier <= 2 ? '✓ ' : ''}
+      {TIER_SHORT[tier]}
+    </span>
+  )
+}
+
+/** "Weekly (Mon) · Ad List - XLS", with when it last went out and to whom on hover. */
+function AlertLine({ alerts, migrates }: { alerts: SearchAlert[]; migrates: boolean }) {
+  if (!alerts.length) return null
+  return (
+    <span className="ce-alerts">
+      {alerts.map((a, i) => (
+        <span
+          key={i}
+          className={`ce-alert${a.onSchedule ? '' : ' ce-late'}`}
+          title={[`Sent to ${a.recipient ?? 'the owner'}`, `Last sent ${a.lastSent ?? 'never'}`, a.created ? `Set up ${a.created}` : null, a.onSchedule ? null : 'Not sent on schedule: not migrated as an alert'].filter(Boolean).join('\n')}
+        >
+          ⏰ {a.label}
+          {a.format ? <span className="ce-muted"> · {a.format}</span> : null}
+        </span>
+      ))}
+      {migrates ? (
+        <span className="ce-to-alert" title="Recreated as an Insights Studio alert once Insights Studio has alerts">
+          → Alert
+        </span>
+      ) : null}
+    </span>
+  )
 }
 
 function SearchesPopup({ user, account, who, onClose }: { user: string; account: string; who: string; onClose: () => void }) {
-  const [data, setData] = useState<{ searches: SearchView[]; namesNote: string | null } | null>(null)
+  const [data, setData] = useState<{ searches: SearchView[]; counts?: Partial<Record<Tier, number>>; namesNote: string | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<string | null>(null)
+  const [tier, setTier] = useState<TierFilter>('migrate')
   useEffect(() => {
-    get<{ searches: SearchView[]; namesNote: string | null }>({ op: 'searches', user: user.trim(), accounts: account.trim() }).then(
+    get<{ searches: SearchView[]; counts?: Partial<Record<Tier, number>>; namesNote: string | null }>({ op: 'searches', user: user.trim(), accounts: account.trim() }).then(
       (r) => {
         setData(r)
-        if (r.searches.length === 1) setOpen(r.searches[0]!.id)
+        if (!r.searches.some((s) => (s.tier ?? 1) <= 2)) setTier('all')
       },
       (e) => setError((e as Error).message),
     )
   }, [user, account])
+  const counts = data?.counts ?? {}
+  const total = TIERS.reduce((sum, t) => sum + (counts[t] ?? 0), 0)
+  const migrate = (counts[1] ?? 0) + (counts[2] ?? 0)
+  const all = data?.searches ?? []
+  const withAlerts = all.filter((s) => s.alerts?.length).length
+  const shown = all.filter((s) => tier === 'all' || (tier === 'migrate' ? (s.tier ?? 1) <= 2 : tier === 'alerts' ? !!s.alerts?.length : s.tier === tier))
+  const chips: Array<[TierFilter, string, number]> = [['migrate', 'To migrate', migrate], ['alerts', 'With alerts', withAlerts], ...TIERS.map((t): [TierFilter, string, number] => [t, TIER_SHORT[t], counts[t] ?? 0]), ['all', 'All', total]]
   return (
     <Modal title={`${who}'s Magnifier saved searches`} onClose={onClose}>
       <div className="ce-pop">
-        <span className="ce-count">{data ? `${n(data.searches.length)} saved or updated in 2026, read live from Magnifier` : 'Reading Magnifier…'}</span>
+        <span className="ce-count">{data ? `${n(total || all.length)} saved searches · ${n(migrate)} to migrate${withAlerts ? ` · ${n(withAlerts)} with alerts` : ''}` : 'Reading Magnifier…'}</span>
         {error ? <p className="mr-said mr-bad">{error}</p> : null}
         {data?.namesNote ? <p className="ce-muted">{data.namesNote}</p> : null}
+        {data ? (
+          <div className="ce-chips">
+            {chips.map(([k, label, c]) =>
+              c || k === 'all' ? (
+                <button key={String(k)} type="button" className={`ce-chip${tier === k ? ' ce-on' : ''}`} onClick={() => setTier(k)} title={typeof k === 'number' ? TIER_LABEL[k] : undefined}>
+                  {label} <span className="ce-muted">{n(c)}</span>
+                </button>
+              ) : null,
+            )}
+          </div>
+        ) : null}
+        {data && all.length < total ? <p className="ce-muted ce-sm">Showing the first {n(all.length)}, the ones to migrate first.</p> : null}
         <div className="ce-filters">
-          {(data?.searches ?? []).map((s) => (
+          {shown.map((s) => (
             <div key={s.id} className="ce-report">
               <div>
                 <button type="button" className="ce-link" onClick={() => setOpen(open === s.id ? null : s.id)}>
                   {open === s.id ? '▾' : '▸'} {s.title}
                 </button>{' '}
-                {s.shared ? <span className="ce-name-chip">Shared</span> : null}{' '}
+                <TierBadge tier={s.tier} why={s.why} /> {s.shared ? <span className="ce-name-chip">Shared</span> : null}{' '}
                 <span className="ce-muted">
-                  {[s.country, s.period, `updated ${s.updated ?? s.saved ?? '—'}`].filter(Boolean).join(' · ')}
+                  {[s.country, s.period, s.lastActivity ? `last activity ${s.lastActivity}` : `updated ${s.updated ?? s.saved ?? '—'}`].filter(Boolean).join(' · ')}
                   {s.rel.media.length ? ` · ${s.rel.media.join(', ')}` : ''}
                 </span>
+                {s.alerts?.length ? (
+                  <div>
+                    <AlertLine alerts={s.alerts} migrates={migratesAsAlert(s)} />
+                  </div>
+                ) : null}
               </div>
               {open === s.id ? (
                 <dl className="ce-dl">
+                  {s.tier ? (
+                    <>
+                      <dt>Migration</dt>
+                      <dd>
+                        {TIER_LABEL[s.tier]}
+                        {s.why ? <span className="ce-muted"> · {s.why}</span> : null}
+                      </dd>
+                    </>
+                  ) : null}
                   {s.keyword ? (
                     <>
                       <dt>Keywords</dt>
@@ -2385,6 +2433,19 @@ function SearchesPopup({ user, account, who, onClose }: { user: string; account:
                   ))}
                   <dt>Period</dt>
                   <dd>{s.period ?? '—'}</dd>
+                  {s.alerts?.length ? (
+                    <>
+                      <dt>Alerts</dt>
+                      <dd>
+                        {s.alerts.map((a, i) => (
+                          <div key={i}>
+                            {a.label} · {a.format ?? '—'} · to {a.recipient ?? 'the owner'} · last sent {a.lastSent ?? 'never'}
+                            {a.onSchedule ? '' : ' · late'}
+                          </div>
+                        ))}
+                      </dd>
+                    </>
+                  ) : null}
                   <dt>Report</dt>
                   <dd className="ce-muted">
                     {s.report ?? '—'} · saved {s.saved ?? '—'}
@@ -2393,9 +2454,94 @@ function SearchesPopup({ user, account, who, onClose }: { user: string; account:
               ) : null}
             </div>
           ))}
+          {data && !shown.length ? <p className="ce-muted">None here.</p> : null}
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** The plan's saved views: tiers 1 and 2, one per owner; those whose alert runs on schedule become alerts too. */
+function SavedViewsTab({ plan, userName }: { plan: MigrationPlan; userName: Map<string, string> }) {
+  const [only, setOnly] = useState<'all' | 'alerts'>('all')
+  const views = plan.savedViews ?? []
+  if (!views.length) return <p className="ce-muted">{plan.savedViews ? 'No Magnifier saved searches to migrate for the users created.' : 'Rebuild the plan to see saved searches.'}</p>
+  const alerting = views.filter(migratesAsAlert)
+  const tiered = views.some((v) => v.tier)
+  const left = plan.searchesLeft ?? []
+  const shown: PlanSavedView[] = only === 'alerts' ? alerting : views
+  return (
+    <div className="ce-table">
+      <div className="ce-tiles">
+        <div className="ce-tile ce-tile-green">
+          <h5>✓ Saved views</h5>
+          <b className="ce-tile-num">{n(views.length)}</b>
+          <span className="ce-muted ce-sm">{tiered ? 'An alert running, or activity in the last 90 days. One per owner.' : 'Saved or updated in 2026 (built before tiers).'}</span>
+        </div>
+        {alerting.length ? (
+          <div className="ce-tile ce-tile-violet">
+            <h5>⏰ Become alerts</h5>
+            <b className="ce-tile-num">{n(alerting.length)}</b>
+            <span className="ce-muted ce-sm">Their Magnifier alert runs on schedule. Recreated once Insights Studio has alerts.</span>
+          </div>
+        ) : null}
+        {left.length ? (
+          <div className="ce-tile">
+            <h5>Not migrated</h5>
+            <ul className="ce-tile-list">
+              {left.map((l) => (
+                <li key={l.tier} title={TIER_LABEL[l.tier]}>
+                  {TIER_SHORT[l.tier]}: {n(l.searches)}
+                  {l.alerts ? (
+                    <span className="ce-muted">
+                      {' '}
+                      ({n(l.alerts)} alert{l.alerts === 1 ? '' : 's'})
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+      {alerting.length ? (
+        <div className="ce-chips">
+          <button type="button" className={`ce-chip${only === 'all' ? ' ce-on' : ''}`} onClick={() => setOnly('all')}>
+            All <span className="ce-muted">{n(views.length)}</span>
+          </button>
+          <button type="button" className={`ce-chip${only === 'alerts' ? ' ce-on' : ''}`} onClick={() => setOnly('alerts')}>
+            Become alerts <span className="ce-muted">{n(alerting.length)}</span>
+          </button>
+        </div>
+      ) : null}
+      <table className="dtable">
+        <thead>
+          <tr>
+            <th>Saved search</th>
+            <th>Person</th>
+            <th>Why</th>
+            <th>Alert</th>
+            <th>Last activity</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.slice(0, 500).map((v) => (
+            <tr key={v.key}>
+              <td title={[v.period, v.keyword ? `keyword "${v.keyword}"` : null, v.media.length ? v.media.join(', ') : null, ...v.filters.map((f) => `${f.label}: ${f.items.slice(0, 8).join(', ')}${f.total > 8 ? ` +${f.total - 8}` : ''}`)].filter(Boolean).join('\n') || 'No filters'}>
+                ◆ {v.title} {v.shared ? <span className="ce-pill ce-sm">shared</span> : null}
+              </td>
+              <td>{userName.get(v.user) ?? v.user}</td>
+              <td>
+                <TierBadge tier={v.tier} why={v.why} />
+              </td>
+              <td>{v.alerts?.length ? <AlertLine alerts={v.alerts} migrates={migratesAsAlert(v)} /> : <span className="ce-muted">—</span>}</td>
+              <td className="ce-date">{v.lastActivity ?? v.updated ?? ''}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {shown.length > 500 ? <p className="ce-muted ce-sm">Showing 500 of {n(shown.length)}. The Word document has them all.</p> : null}
+    </div>
   )
 }
 

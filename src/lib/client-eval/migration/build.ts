@@ -31,6 +31,7 @@ import { parseRel } from '../rel'
 import type { Candidate } from '@/lib/taxonomy-rules'
 import { ADV_360, candidatesMagnifier, names360, plainTerms, type Candidates } from '../deck-data'
 import { accountSearches, mongoUrl } from '../saved-searches'
+import { migratesAsAlert, type Tier } from '../search-tiers'
 import { premiumNote } from './premium'
 import { bundleFor } from './bundle'
 import { accountOfPlan, planMode, type PlanMode } from './mode'
@@ -1164,16 +1165,25 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
     }
   }
 
-  // Magnifier saved searches saved or updated in 2026 become Insights Studio saved views, for the users created.
+  // Magnifier saved searches in tiers 1 and 2 become Insights Studio saved views, one per owner, for the users created
+  // (search-tiers.ts; Scott, 1 December 2026). Those with an alert running on schedule are also recreated as alerts.
   const savedViews: PlanSavedView[] = []
+  let searchesLeft: MigrationPlan['searchesLeft']
   const magCodes = [...new Set(groups.flatMap((g) => g.members).filter((a) => a.platform === 'magnifier').map((a) => a.id))]
   if (magCodes.length && mongoUrl()) {
-    await progress('Reading Magnifier saved searches (2026)')
+    await progress('Reading Magnifier saved searches to migrate')
     try {
       const owner = new Map<string, PlanUser>()
       for (const u of created)
         for (const l of people.find((p) => p.key === u.key)?.accounts ?? []) if (l.platform === 'magnifier') owner.set(`${l.accountId.trim()}|${String(l.userId).trim()}`.toLowerCase(), u)
-      const { searches, namesNote } = await within(FOLLOW_LIMIT, 'Reading Magnifier saved searches', () => accountSearches(magCodes))
+      const { searches, left, namesNote } = await within(FOLLOW_LIMIT, 'Reading Magnifier saved searches', () => accountSearches(d, magCodes))
+      const byTier = new Map<Tier, { searches: number; alerts: number }>()
+      for (const l of left) {
+        const t = byTier.get(l.tier) ?? byTier.set(l.tier, { searches: 0, alerts: 0 }).get(l.tier)!
+        t.searches += l.n
+        t.alerts += l.alerts
+      }
+      searchesLeft = [...byTier].sort((a, b) => a[0] - b[0]).map(([tier, t]) => ({ tier, ...t }))
       let canadian = 0
       for (const s of searches) {
         const u = owner.get(s.owner)
@@ -1183,7 +1193,24 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
           canadian++
           continue
         }
-        savedViews.push({ key: `V${savedViews.length + 1}`, user: u.key, account: u.account, title: s.title, report: s.report, country: s.country, period: s.period, keyword: s.keyword, shared: s.shared, updated: s.updated ?? s.saved, filters: s.rel.rows, media: s.rel.media })
+        savedViews.push({
+          key: `V${savedViews.length + 1}`,
+          user: u.key,
+          account: u.account,
+          title: s.title,
+          report: s.report,
+          country: s.country,
+          period: s.period,
+          keyword: s.keyword,
+          shared: s.shared,
+          updated: s.updated ?? s.saved,
+          filters: s.rel.rows,
+          media: s.rel.media,
+          tier: s.tier,
+          why: s.why,
+          lastActivity: s.lastActivity ?? null,
+          alerts: s.alerts ?? [],
+        })
       }
       if (canadian) notes.push(`${canadian} Magnifier saved ${canadian === 1 ? 'search is' : 'searches are'} on Canadian data and not carried over.`)
       if (namesNote) notes.push(`Some saved-search filters could not be named: ${namesNote}`.slice(0, 200))
@@ -1305,7 +1332,9 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   if (guesses) checklist.push(`${guesses} workspace items were matched by name as a best guess (marked); check them.`)
   if (legacy.some((a) => a.platform === 'classic')) checklist.push("Classic users' own lists (properties, competitive sets, categories) are not read yet, so their workspaces are not proposed.")
   if (accounts.some((a) => a.packages.some((p) => p.key === 'ratings_us_linear_tv'))) checklist.push('Set up ratings scope (books and markets) outside Insights Studio V1.')
-  if (savedViews.length) checklist.push(`Recreate ${savedViews.length} Magnifier saved ${savedViews.length === 1 ? 'search' : 'searches'} from 2026 as Insights Studio saved views; their filters need Insights Studio ids.`)
+  if (savedViews.length) checklist.push(`Recreate ${savedViews.length} Magnifier saved ${savedViews.length === 1 ? 'search' : 'searches'} as Insights Studio saved views, one per owner; their filters need Insights Studio ids.`)
+  const alertViews = savedViews.filter(migratesAsAlert).length
+  if (alertViews) checklist.push(`${alertViews} of them ${alertViews === 1 ? 'has' : 'have'} a Magnifier alert running: recreate as Insights Studio ${alertViews === 1 ? 'alert' : 'alerts'} once Insights Studio has alerts.`)
   if (reports.length) checklist.push(`${reports.length} 360 ${reports.length === 1 ? 'report' : 'reports'} used in 2026 to migrate once Insights Studio's report builder exists.`)
   const dormant = notMigrated.filter((x) => x.why !== 'Inactive today.')
   if (dormant.length) checklist.push(`${dormant.length} ${dormant.length === 1 ? 'account is' : 'accounts are'} flagged active but dormant and not migrated: ${dormant.slice(0, 5).map((x) => x.name).join(', ')}${dormant.length > 5 ? ` and ${dormant.length - 5} more` : ''}. Confirm.`)
@@ -1339,6 +1368,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
     notMigrated,
     workspaces,
     savedViews,
+    searchesLeft,
     reports,
     impact: { media, gains, losses, notInV1 },
     checklist,

@@ -24,7 +24,8 @@
 import type { Connection, RowDataPacket } from 'mysql2/promise'
 import { FIELDS, parseRel, readable, schemaCountry, wildcardIndustry, type NameKind, type ReadableRel } from './rel'
 import { relNames } from './rel-names'
-import { mongoUrl, searchCounts, searchCountriesBy } from './saved-searches'
+import { mongoUrl, searchCountriesBy } from './saved-searches'
+import { MIGRATE_TIERS, readSearchTiers, type SearchTierRow } from './search-tiers'
 import type { AccountSnap, EntMagnifier, Progress, ReportSnap, Snapshot, UserSnap } from './types'
 
 type Row = Record<string, unknown>
@@ -152,15 +153,24 @@ export async function loadMagnifier(conn: Connection, progress: Progress): Promi
       created: u.CREATION_DATE instanceof Date ? u.CREATION_DATE.toISOString().slice(0, 10) : str(u.CREATION_DATE).slice(0, 10) || null,
     })
   }
-  // Saved searches saved or updated in 2026, from Magnifier's MongoDB (saved-searches.ts): each user's count, kept as their reports.
+  // Saved searches by migration tier, with their alerts, from Magnifier's MongoDB (search-tiers.ts): each user's
+  // searches to migrate (tiers 1 and 2) are kept as their reports.
   let searchCountries = new Map<string, string[]>()
+  let magSearches: SearchTierRow[] | undefined
   if (mongoUrl()) {
-    await progress('Counting Magnifier saved searches (2026)', 4, 5)
+    await progress('Tiering Magnifier saved searches and alerts', 4, 5)
     try {
-      const counts = await searchCounts()
-      for (const u of outUsers) u.reports = counts.get(`${u.accountId.trim()}|${u.userId.trim()}`.toLowerCase()) ?? 0
+      magSearches = await readSearchTiers({
+        accounts: accts.map((a) => code(a.ACCOUNT_CODE)),
+        users: outUsers.map((u) => ({ accountId: u.accountId, userId: u.userId, active: u.active })),
+        reports: parsed.map(({ r }) => ({ accountId: code(r.ACCOUNT_CODE), criteria: str(r.CRITERIA_ID) || null, defaultCriteria: str(r.DEFAULT_CRITERIA_ID) || null })),
+      })
+      const counts = new Map<string, number>()
+      for (const s of magSearches) if (MIGRATE_TIERS.includes(s.tier)) counts.set(`${s.accountId}|${s.userId}`, (counts.get(`${s.accountId}|${s.userId}`) ?? 0) + 1)
+      for (const u of outUsers) u.reports = counts.get(`${u.accountId}|${u.userId}`) ?? 0
       searchCountries = await searchCountriesBy()
     } catch (err) {
+      magSearches = undefined
       console.error('[client-eval] Magnifier saved searches', err)
     }
   }
@@ -208,7 +218,7 @@ export async function loadMagnifier(conn: Connection, progress: Progress): Promi
     })
   const kept = new Set(accounts.map((a) => a.accountId))
   await progress('Magnifier read', 5, 5)
-  return { accounts, users: outUsers.filter((u) => kept.has(u.accountId)), reports: outReports.filter((r) => kept.has(r.accountId)) }
+  return { accounts, users: outUsers.filter((u) => kept.has(u.accountId)), reports: outReports.filter((r) => kept.has(r.accountId)), magSearches: magSearches?.filter((s) => kept.has(s.accountId)) }
 }
 
 /**

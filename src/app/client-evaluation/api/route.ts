@@ -137,7 +137,7 @@ export async function GET(req: Request) {
       const accounts = (u.get('accounts') ?? '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20)
       if (!user || user.length > 100) return bad('Unknown Magnifier user.')
       if (!mongoUrl()) return bad("Magnifier's saved searches are not configured on this server.")
-      return NextResponse.json(await liveSearches(user, accounts))
+      return NextResponse.json(await liveSearches(db, user, accounts))
     }
     if (op === 'profiles') {
       const usr = Number(u.get('user'))

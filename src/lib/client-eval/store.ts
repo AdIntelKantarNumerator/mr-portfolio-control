@@ -5,7 +5,7 @@
  */
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { Database } from '@/db/client'
-import { ceAccounts, ceClients, ceJudgments, ceOverrides, ceReports, ceSources, ceUsers } from '@/db/schema'
+import { ceAccounts, ceClients, ceJudgments, ceMagSearches, ceOverrides, ceReports, ceSources, ceUsers } from '@/db/schema'
 import { completeJson } from '@/lib/llm'
 import { clientIdOf, clientName, cluster, isCanadian, isInternal, links, type Ask, type Link, type MatchAccount, type Override } from './match'
 import { isHoldingClient } from './migration/mode'
@@ -76,6 +76,12 @@ export async function saveSnapshot(d: Database, platform: Platform, snap: Snapsh
     for (let i = 0; i < users.length; i += BATCH) await tx.insert(ceUsers).values(users.slice(i, i + BATCH).map((u) => ({ platform, ...u })))
     const reports = snap.reports.filter((r) => known.has(r.accountId))
     for (let i = 0; i < reports.length; i += 200) await tx.insert(ceReports).values(reports.slice(i, i + 200).map((r) => ({ platform, ...r }))).onConflictDoNothing()
+    // Magnifier's saved searches by tier: replaced only when they were read (search-tiers.ts).
+    if (platform === 'magnifier' && snap.magSearches) {
+      await tx.delete(ceMagSearches)
+      const rows = snap.magSearches.filter((s) => known.has(s.accountId))
+      for (let i = 0; i < rows.length; i += 1000) await tx.insert(ceMagSearches).values(rows.slice(i, i + 1000)).onConflictDoNothing()
+    }
     const row = {
       platform,
       status: opts.rebuilding ? 'running' : 'ready',

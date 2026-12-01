@@ -2895,3 +2895,17 @@ button.ce-badge { cursor: pointer; }
 .ce-name-chip.ce-withheld { text-decoration: line-through; }
 @media (max-width: 640px) { .ce-ws-grid { grid-template-columns: 1fr; } }
 .ce-bad-text { color: var(--red); font-weight: 600; }
+
+/* Client Evaluation: Magnifier saved-search tiers and alerts (1 December 2026) */
+.ce-tier { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.ce-tier.ce-t1 { background: var(--green-bg); color: var(--green); }
+.ce-tier.ce-t2 { background: var(--blue-bg); color: var(--blue); }
+.ce-tier.ce-t3 { background: var(--amber-bg); color: var(--amber); }
+.ce-tier.ce-t4 { background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+.ce-tier.ce-t5 { background: transparent; color: var(--muted); border: 1px dashed var(--line); }
+.ce-alerts { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12.5px; }
+.ce-alert { white-space: nowrap; }
+.ce-alert.ce-late { color: var(--muted); text-decoration: line-through; }
+.ce-to-alert { font-size: 11.5px; font-weight: 700; color: var(--violet); background: var(--violet-bg); padding: 1px 8px; border-radius: 999px; }
+.ce-tile.ce-tile-violet { background: var(--violet-bg); border-color: color-mix(in srgb, var(--violet) 25%, transparent); }
+.ce-tile-num { font-size: 26px; font-weight: 700; line-height: 1.1; }

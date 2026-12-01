@@ -1,3 +1,4 @@
+import type { SearchTierRow } from './search-tiers'
 /**
  * Client Evaluation (Scott, 19 November 2026): the shapes the snapshots hold.
  *
@@ -117,6 +118,8 @@ export interface Snapshot {
   accounts: AccountSnap[]
   users: UserSnap[]
   reports: ReportSnap[]
+  /** Magnifier: every saved search, tiered (search-tiers.ts). Absent when MongoDB was not read: the stored ones are kept. */
+  magSearches?: SearchTierRow[]
 }
 
 /** How a loader says how far it has got. */

@@ -18,6 +18,10 @@
 import type { MongoClient } from 'mongodb'
 import { fieldLabel, readable, schemaCountry, type ReadableRel, type RelSummary, mediaOf, FIELDS, wildcardIndustry, type NameKind } from './rel'
 import { relNames } from './rel-names'
+import { and, desc, inArray, sql } from 'drizzle-orm'
+import type { Database } from '@/db/client'
+import { ceMagSearches } from '@/db/schema'
+import { MIGRATE_TIERS, type SearchAlert, type Tier } from './tier-labels'
 
 /** Searches saved or updated from this day count (Scott: "Just 2026"). */
 export const SEARCHES_SINCE = new Date('2026-01-01T00:00:00Z')
@@ -36,29 +40,6 @@ async function connect(): Promise<MongoClient> {
 }
 
 const since = { $or: [{ updatedAt: { $gte: SEARCHES_SINCE } }, { createdAt: { $gte: SEARCHES_SINCE } }] }
-
-/**
- * Each user's searches saved or updated since 2026, by "<account>|<user>", lower case: MongoDB has
- * user codes in lower case ("sarafraser") where Magnifier's MySQL has them in capitals ("ZOERAY").
- */
-export async function searchCounts(): Promise<Map<string, number>> {
-  const c = await connect()
-  try {
-    const rows = await c
-      .db('criteriaService')
-      .collection('savedSearches')
-      .aggregate<{ _id: { a: string; u: string }; n: number }>([{ $match: since }, { $group: { _id: { a: '$accountCode', u: '$userCode' }, n: { $sum: 1 } } }], { allowDiskUse: true })
-      .toArray()
-    const out = new Map<string, number>()
-    for (const r of rows) {
-      const k = `${String(r._id.a ?? '').trim()}|${String(r._id.u ?? '').trim()}`.toLowerCase()
-      out.set(k, (out.get(k) ?? 0) + r.n)
-    }
-    return out
-  } finally {
-    await c.close()
-  }
-}
 
 /**
  * The countries each account's saved searches since 2025 run on ("brand-c" US, "brand-n" / "brand-monthly" Canada),
@@ -196,6 +177,11 @@ export interface SavedSearchView {
   saved: string | null
   updated: string | null
   rel: ReadableRel
+  /** Migration tier (search-tiers.ts), its reason, last activity and alerts; absent before the first tiered refresh. */
+  tier?: Tier
+  why?: string
+  lastActivity?: string | null
+  alerts?: SearchAlert[]
 }
 
 const DAY = (d: Date | undefined) => (d instanceof Date ? d.toISOString().slice(0, 10) : null)
@@ -211,79 +197,92 @@ function period(s: RawSearch): string | null {
   return s.timeFrame || null
 }
 
-/** One person's searches on these accounts saved or updated in 2026, newest first, filters by name. Read live. */
-export async function liveSearches(userCode: string, accountCodes: string[]): Promise<{ searches: SavedSearchView[]; namesNote: string | null }> {
+type TierRow = typeof ceMagSearches.$inferSelect
+
+/** The MongoDB documents for these tier rows, as views: filters by name, the tier's reason and alerts alongside. */
+async function viewsFor(rows: TierRow[]): Promise<{ views: Array<SavedSearchView & { owner: string }>; namesNote: string | null }> {
+  if (!rows.length) return { views: [], namesNote: null }
   const c = await connect()
-  let rows: RawSearch[]
+  let docs: RawSearch[]
   try {
-    rows = await c
-      .db('criteriaService')
-      .collection<RawSearch>('savedSearches')
-      // The user code in any case: MongoDB keeps it in lower case, MySQL in capitals.
-      .find({ userCode: { $in: [...new Set([userCode, userCode.toLowerCase(), userCode.toUpperCase()])] }, ...(accountCodes.length ? { accountCode: { $in: accountCodes } } : {}), ...since })
-      .sort({ updatedAt: -1 })
-      .limit(300)
-      .toArray()
+    const mod = (await import('mongodb')) as unknown as typeof import('mongodb') & { default?: typeof import('mongodb') }
+    const ObjectId = mod.ObjectId ?? mod.default!.ObjectId
+    const ids = rows.map((r) => (/^[0-9a-f]{24}$/i.test(r.searchId) ? new ObjectId(r.searchId) : r.searchId))
+    docs = await c.db('criteriaService').collection<RawSearch>('savedSearches').find({ _id: { $in: ids } } as never).toArray()
   } finally {
     await c.close()
   }
-  const rels = rows.map(searchAsRel)
+  const byId = new Map(docs.map((x) => [String(x._id), x]))
+  const kept = rows.filter((r) => byId.has(r.searchId))
+  const rels = kept.map((r) => searchAsRel(byId.get(r.searchId)!))
   const { lookup, error } = await relNames(codesToName(rels))
   return {
     namesNote: error,
-    searches: rows.map((s, i) => ({
-      id: String(s._id),
-      title: s.title?.trim() || 'Untitled search',
-      report: s.reportId ?? null,
-      country: schemaCountry(s.schemaNamespace ?? ''),
-      period: period(s),
-      keyword: Array.isArray(s.search?.values) && s.search!.values.length ? s.search!.values.map(String).join(', ') : null,
-      shared: s.shared === true,
-      saved: DAY(s.createdAt),
-      updated: DAY(s.updatedAt),
-      rel: readable(rels[i]!, lookup),
-    })),
+    views: kept.map((r, i) => {
+      const x = byId.get(r.searchId)!
+      return {
+        id: r.searchId,
+        owner: `${r.accountId.trim()}|${r.userId.trim()}`.toLowerCase(),
+        title: x.title?.trim() || r.title,
+        report: x.reportId ?? null,
+        country: schemaCountry(x.schemaNamespace ?? ''),
+        period: period(x),
+        keyword: Array.isArray(x.search?.values) && x.search!.values.length ? x.search!.values.map(String).join(', ') : null,
+        shared: x.shared === true,
+        saved: DAY(x.createdAt),
+        updated: DAY(x.updatedAt),
+        rel: readable(rels[i]!, lookup),
+        tier: r.tier as Tier,
+        why: r.why,
+        lastActivity: r.lastActivity,
+        alerts: r.alerts as SearchAlert[],
+      }
+    }),
   }
 }
 
+export type TierCounts = Partial<Record<Tier, number>>
+
 /**
- * Every search saved or updated in 2026 on these accounts, with whose it is ("<account>|<user>", lower case),
- * filters by name: what a Migration Plan carries over as Insights Studio saved views. One query for the client.
- * Magnifier keeps no "last run" date, so saved or updated in 2026 is the test of use.
+ * One person's saved searches on these accounts, every tier, the ones to migrate first, with their alerts and how
+ * many there are in each tier. The person is their Magnifier user code, in any case.
  */
-export async function accountSearches(accountCodes: string[], limit = 3000): Promise<{ searches: Array<SavedSearchView & { owner: string }>; namesNote: string | null }> {
-  if (!accountCodes.length) return { searches: [], namesNote: null }
-  const c = await connect()
-  let rows: RawSearch[]
-  try {
-    rows = await c
-      .db('criteriaService')
-      .collection<RawSearch>('savedSearches')
-      .find({ accountCode: { $in: accountCodes }, ...since })
-      .sort({ updatedAt: -1 })
-      .limit(limit)
-      .toArray()
-  } finally {
-    await c.close()
-  }
-  const rels = rows.map(searchAsRel)
-  const { lookup, error } = await relNames(codesToName(rels))
-  return {
-    namesNote: error,
-    searches: rows.map((s, i) => ({
-      id: String(s._id),
-      owner: `${String(s.accountCode ?? '').trim()}|${String(s.userCode ?? '').trim()}`.toLowerCase(),
-      title: s.title?.trim() || 'Untitled search',
-      report: s.reportId ?? null,
-      country: schemaCountry(s.schemaNamespace ?? ''),
-      period: period(s),
-      keyword: Array.isArray(s.search?.values) && s.search!.values.length ? s.search!.values.map(String).join(', ') : null,
-      shared: s.shared === true,
-      saved: DAY(s.createdAt),
-      updated: DAY(s.updatedAt),
-      rel: readable(rels[i]!, lookup),
-    })),
-  }
+export async function liveSearches(d: Database, userCode: string, accountCodes: string[], limit = 300): Promise<{ searches: SavedSearchView[]; counts: TierCounts; namesNote: string | null }> {
+  const who = and(sql`lower(trim(${ceMagSearches.userId})) = ${userCode.trim().toLowerCase()}`, accountCodes.length ? inArray(ceMagSearches.accountId, accountCodes) : undefined)
+  const counts: TierCounts = {}
+  for (const r of await d.select({ tier: ceMagSearches.tier, n: sql<number>`count(*)::int` }).from(ceMagSearches).where(who).groupBy(ceMagSearches.tier)) counts[r.tier as Tier] = r.n
+  const rows = await d.select().from(ceMagSearches).where(who).orderBy(ceMagSearches.tier, desc(ceMagSearches.lastActivity)).limit(limit)
+  const { views, namesNote } = await viewsFor(rows)
+  return { searches: views, counts, namesNote }
+}
+
+/**
+ * The searches on these accounts that migrate (tiers 1 and 2), whose each is ("<account>|<user>", lower case), filters
+ * by name and alerts: what a Migration Plan carries over as Insights Studio saved views, one per owner. With the
+ * other tiers counted per owner, for the plan to say what stays behind.
+ */
+export async function accountSearches(d: Database, accountCodes: string[], limit = 3000): Promise<{ searches: Array<SavedSearchView & { owner: string }>; left: Array<{ owner: string; tier: Tier; n: number; alerts: number }>; namesNote: string | null }> {
+  if (!accountCodes.length) return { searches: [], left: [], namesNote: null }
+  const rows = await d
+    .select()
+    .from(ceMagSearches)
+    .where(and(inArray(ceMagSearches.accountId, accountCodes), inArray(ceMagSearches.tier, [...MIGRATE_TIERS])))
+    .orderBy(ceMagSearches.tier, desc(ceMagSearches.lastActivity))
+    .limit(limit)
+  const left = (
+    await d
+      .select({ accountId: ceMagSearches.accountId, userId: ceMagSearches.userId, tier: ceMagSearches.tier, n: sql<number>`count(*)::int`, alerts: sql<number>`coalesce(sum(jsonb_array_length(${ceMagSearches.alerts})), 0)::int` })
+      .from(ceMagSearches)
+      .where(and(inArray(ceMagSearches.accountId, accountCodes), sql`${ceMagSearches.tier} > ${Math.max(...MIGRATE_TIERS)}`))
+      .groupBy(ceMagSearches.accountId, ceMagSearches.userId, ceMagSearches.tier)
+  ).map((r) => ({ owner: `${r.accountId.trim()}|${r.userId.trim()}`.toLowerCase(), tier: r.tier as Tier, n: r.n, alerts: r.alerts }))
+  const { views, namesNote } = await viewsFor(rows)
+  return { searches: views, left, namesNote }
+}
+
+/** Whether saved searches have been tiered here yet (a Magnifier refresh since 1 December 2026). */
+export async function searchesTiered(d: Database): Promise<boolean> {
+  return (await d.select({ id: ceMagSearches.searchId }).from(ceMagSearches).limit(1)).length > 0
 }
 
 /**

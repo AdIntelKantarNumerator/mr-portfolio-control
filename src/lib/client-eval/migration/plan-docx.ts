@@ -6,6 +6,7 @@ import { Document, HeadingLevel, Packer, Paragraph, ShadingType, Table, TableCel
 import { PLATFORM_LABEL } from '../types'
 import { ACCOUNT_TYPE_LABEL, ENTITY_TYPE, rollupMedia, SET_LABEL } from './catalog'
 import type { MigrationPlan } from './types'
+import { migratesAsAlert, TIER_LABEL, TIER_SHORT } from '../tier-labels'
 
 const h = (text: string, level: (typeof HeadingLevel)[keyof typeof HeadingLevel]) => new Paragraph({ text, heading: level })
 const p = (text: string, opts: { bold?: boolean; italics?: boolean; color?: string } = {}) => new Paragraph({ children: [new TextRun({ text, ...opts })] })
@@ -137,19 +138,31 @@ export async function planDocx(plan: MigrationPlan): Promise<Buffer> {
 
   const views = plan.savedViews ?? []
   if (views.length) {
+    const alerting = views.filter(migratesAsAlert)
     out.push(h(`Saved views (${views.length})`, HeadingLevel.HEADING_1))
-    out.push(p('Magnifier saved searches saved or updated in 2026, to recreate as Insights Studio saved views.'))
+    out.push(
+      p(
+        views.some((v) => v.tier)
+          ? `Magnifier saved searches with an alert running or activity in the last 90 days, recreated as Insights Studio saved views, one per owner.${alerting.length ? ` ${alerting.length} also become Insights Studio alerts once Insights Studio has alerts.` : ''}`
+          : 'Magnifier saved searches saved or updated in 2026, to recreate as Insights Studio saved views.',
+      ),
+    )
     out.push(
       table(
-        ['Saved search', 'Person', 'Updated', 'Filters'],
+        ['Saved search', 'Person', 'Why', 'Alert', 'Filters'],
         views.map((v) => [
           `${v.title}${v.shared ? ' (shared)' : ''}`,
           userName.get(v.user) ?? v.user,
-          v.updated ?? '',
+          v.tier ? `${TIER_SHORT[v.tier]}${v.why ? `: ${v.why}` : ''}` : (v.updated ?? ''),
+          (v.alerts ?? []).map((x) => `${x.label}, ${x.format ?? 'export'}${x.onSchedule ? '' : ' (late)'}`).join('; ') + (migratesAsAlert(v) ? ' → alert' : '') || '—',
           [v.period, v.keyword ? `keyword "${v.keyword}"` : null, ...v.filters.map((f) => `${f.label}: ${f.items.slice(0, 6).join(', ')}${f.total > 6 ? ` +${f.total - 6}` : ''}`)].filter(Boolean).join('; ') || 'None',
         ]),
       ),
     )
+  }
+  if (plan.searchesLeft?.length) {
+    out.push(p('Saved searches not migrated', { bold: true }))
+    for (const l of plan.searchesLeft) out.push(bullet(`${TIER_LABEL[l.tier]}: ${l.searches}${l.alerts ? ` (${l.alerts} alert${l.alerts === 1 ? '' : 's'} on them, not migrated)` : ''}`))
   }
 
   const reports = plan.reports ?? []

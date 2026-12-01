@@ -442,6 +442,13 @@
       "when": 1795786800000,
       "tag": "0062_client_eval_offline_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1795786900000,
+      "tag": "0063_client_eval_mag_searches",
+      "breakpoints": true
     }
   ]
 }

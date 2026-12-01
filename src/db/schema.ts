@@ -25,6 +25,7 @@ import {
   pgTable,
   primaryKey,
   serial,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -2694,6 +2695,31 @@ export const ceOfflineReports = pgTable('ce_offline_reports', {
   example: text('example'),
   loadedAt: timestamp('loaded_at', { withTimezone: true }).notNull().defaultNow(),
 })
+
+/**
+ * Every Magnifier saved search of an account in the snapshot, with its migration tier (Scott, 1 December 2026; the
+ * "Magnifier Saved Searches and Alerts - Migration Analysis" sheet) and its alerts: lib/client-eval/search-tiers.ts.
+ * Rewritten on each Magnifier refresh. Tiers 1 and 2 migrate, per owner.
+ */
+export const ceMagSearches = pgTable(
+  'ce_mag_searches',
+  {
+    searchId: text('search_id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    /** Magnifier USER_CODE, as MySQL has it. */
+    userId: text('user_id').notNull(),
+    title: text('title').notNull(),
+    /** 1 replicate (alert running), 2 replicate (recent), 3 review (last year), 4 low priority, 5 not visible. */
+    tier: smallint('tier').notNull(),
+    why: text('why').notNull(),
+    lastActivity: date('last_activity'),
+    /** created | modified | alert run */
+    lastSource: text('last_source'),
+    /** search-tiers.ts SearchAlert[] */
+    alerts: jsonb('alerts').notNull().default([]),
+  },
+  (t) => [index('ce_mag_searches_account_idx').on(t.accountId, t.tier), index('ce_mag_searches_user_idx').on(t.userId)],
+)
 
 /** Merges and splits made by hand. Keyed by member, so they survive a refresh. */
 export const ceOverrides = pgTable('ce_overrides', {
