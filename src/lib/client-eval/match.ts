@@ -330,6 +330,17 @@ export function cluster(keys: string[], auto: Link[], judgments: Map<string, { s
 }
 
 const OUR_DOMAINS = new Set(['mediaradar.com', 'vivvix.com', 'kantarmedia.com', 'kantar.com', 'competitrack.com', 'numerator.com', 'directheat.com'])
+/**
+ * One of our own people: an email on our domains, or a shared login named for us ("MediaRadar Admin"). Their saved
+ * searches on client accounts are not migrated (Scott, 1 December 2026).
+ */
+export function isStaff(email: string | null | undefined, name?: string | null): boolean {
+  const dom = (email ?? '').trim().toLowerCase().split('@')[1] ?? ''
+  if (OUR_DOMAINS.has(dom) || [...OUR_DOMAINS].some((d) => dom.endsWith(`.${d}`))) return true
+  return STAFF_NAME.test(name ?? '')
+}
+const STAFF_NAME = /\b(mediaradar|vivvix|kantar|competitrack)\b/i
+
 const INTERNAL_NAME = /\b(internal|demo|dev|devs|stage|staging|qa|sandbox|test account|do not use)\b/i
 
 /** Our own accounts: a staff, demo or development name, or users who are mostly our own people. */

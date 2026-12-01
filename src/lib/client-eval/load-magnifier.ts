@@ -25,6 +25,7 @@ import type { Connection, RowDataPacket } from 'mysql2/promise'
 import { FIELDS, parseRel, readable, schemaCountry, wildcardIndustry, type NameKind, type ReadableRel } from './rel'
 import { relNames } from './rel-names'
 import { mongoUrl, searchCountriesBy } from './saved-searches'
+import { isStaff } from './match'
 import { MIGRATE_TIERS, readSearchTiers, type SearchTierRow } from './search-tiers'
 import type { AccountSnap, EntMagnifier, Progress, ReportSnap, Snapshot, UserSnap } from './types'
 
@@ -167,7 +168,8 @@ export async function loadMagnifier(conn: Connection, progress: Progress): Promi
       })
       const counts = new Map<string, number>()
       for (const s of magSearches) if (MIGRATE_TIERS.includes(s.tier)) counts.set(`${s.accountId}|${s.userId}`, (counts.get(`${s.accountId}|${s.userId}`) ?? 0) + 1)
-      for (const u of outUsers) u.reports = counts.get(`${u.accountId}|${u.userId}`) ?? 0
+      // Our own people's searches are not migrated (Scott, 1 December 2026), so they count none.
+      for (const u of outUsers) u.reports = isStaff(u.email, u.name) ? 0 : (counts.get(`${u.accountId}|${u.userId}`) ?? 0)
       searchCountries = await searchCountriesBy()
     } catch (err) {
       magSearches = undefined

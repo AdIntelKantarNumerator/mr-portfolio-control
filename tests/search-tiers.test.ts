@@ -94,3 +94,12 @@ test('only tier 1 searches with an alert on schedule become alerts', () => {
   assert.equal(migratesAsAlert({ tier: 5, alerts: [{ schedule: 'daily', label: 'Daily', format: null, recipient: null, created: null, lastSent: null, onSchedule: true }] }), false)
   assert.equal(migratesAsAlert({ tier: 2, alerts: [] }), false)
 })
+
+test('our own people are staff, by email or by a login named for us', async () => {
+  const { isStaff } = await import('../src/lib/client-eval/match')
+  assert.equal(isStaff('shefali.gautam@mediaradar.com'), true)
+  assert.equal(isStaff('Someone@Vivvix.com'), true)
+  assert.equal(isStaff(null, 'MediaRadar Admin'), true)
+  assert.equal(isStaff('patricia.zerdan@t-mobile.com', 'Patricia Zerdan'), false)
+  assert.equal(isStaff(null, null), false)
+})

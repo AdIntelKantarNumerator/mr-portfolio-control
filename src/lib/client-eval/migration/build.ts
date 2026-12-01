@@ -32,6 +32,7 @@ import type { Candidate } from '@/lib/taxonomy-rules'
 import { ADV_360, candidatesMagnifier, names360, plainTerms, type Candidates } from '../deck-data'
 import { accountSearches, mongoUrl } from '../saved-searches'
 import { migratesAsAlert, type Tier } from '../search-tiers'
+import { isStaff } from '../match'
 import { premiumNote } from './premium'
 import { bundleFor } from './bundle'
 import { accountOfPlan, planMode, type PlanMode } from './mode'
@@ -1185,9 +1186,15 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
       }
       searchesLeft = [...byTier].sort((a, b) => a[0] - b[0]).map(([tier, t]) => ({ tier, ...t }))
       let canadian = 0
+      let staff = 0
       for (const s of searches) {
         const u = owner.get(s.owner)
         if (!u) continue
+        // MediaRadar staff's searches on the client's accounts stay behind (Scott, 1 December 2026).
+        if (isStaff(u.email, u.name)) {
+          staff++
+          continue
+        }
         // Canada is left out of the analysis (Scott, 24 November 2026).
         if (s.country === 'Canada') {
           canadian++
@@ -1212,6 +1219,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
           alerts: s.alerts ?? [],
         })
       }
+      if (staff) notes.push(`${staff} Magnifier saved ${staff === 1 ? 'search belongs' : 'searches belong'} to MediaRadar staff and ${staff === 1 ? 'is' : 'are'} not migrated.`)
       if (canadian) notes.push(`${canadian} Magnifier saved ${canadian === 1 ? 'search is' : 'searches are'} on Canadian data and not carried over.`)
       if (namesNote) notes.push(`Some saved-search filters could not be named: ${namesNote}`.slice(0, 200))
     } catch (err) {
