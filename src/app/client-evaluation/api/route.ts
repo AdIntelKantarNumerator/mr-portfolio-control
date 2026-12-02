@@ -49,7 +49,7 @@ import { liveProfiles } from '@/lib/client-eval/profiles'
 import { USAGE_FROM, usageMonths, videoAmpUsage } from '@/lib/client-eval/ratings-usage'
 import { liveSearches, mongoUrl } from '@/lib/client-eval/saved-searches'
 import { canRefreshHere, startRefresh } from '@/lib/client-eval/refresh'
-import { accountDetail, addOverride, addOverrides, clientMembers, clientPeople, listClients, sources } from '@/lib/client-eval/store'
+import { CLIENT_SORTS, type ClientSort, accountDetail, addOverride, addOverrides, clientMembers, clientPeople, listClients, sources } from '@/lib/client-eval/store'
 import { applyEdits, type EditKind } from '@/lib/client-eval/migration/edits'
 import { addReview, cleanEdit, EDIT_KINDS, readEdits, readReviews, revertEdit, saveEdit, type Section } from '@/lib/client-eval/migration/plan-edits'
 import { searchGpc } from '@/lib/client-eval/migration/gpc-search'
@@ -97,7 +97,8 @@ export async function GET(req: Request) {
       const filter = {
         q,
         platform: platform === 'multi' || platform === 'all' || isPlatform(platform) ? platform : 'all',
-        sort: sort === 'name' || sort === 'users' || sort === 'logins' || sort === 'arr' ? sort : 'reports',
+        sort: (CLIENT_SORTS as readonly string[]).includes(sort) ? (sort as ClientSort) : 'reports',
+        dir: u.get('dir') === 'asc' || u.get('dir') === 'desc' ? (u.get('dir') as 'asc' | 'desc') : undefined,
         active: u.get('active') === '1',
         internal: u.get('internal') === '1',
         // Canada is left out unless asked for (Scott, 24 November 2026: "Exclude Canada", on by default).

@@ -10,6 +10,8 @@ import { completeJson } from '@/lib/llm'
 import { clientIdOf, clientName, cluster, isCanadian, isInternal, links, type Ask, type Link, type MatchAccount, type Override } from './match'
 import { isHoldingFromList, listByMember } from './migration/list'
 import { sfMatches, type SfMatch } from './salesforce'
+import { SORT_DEFAULT_DIR, type ClientSort } from './sorts'
+export { CLIENT_SORTS, SORT_DEFAULT_DIR, type ClientSort } from './sorts'
 import { memberKey, parseMember, PLATFORMS, type Entitlements, type Platform, type Snapshot } from './types'
 
 const BATCH = 800
@@ -284,7 +286,7 @@ export interface ClientRow {
 
 export async function listClients(
   d: Database,
-  o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: 'reports' | 'name' | 'users' | 'logins' | 'arr'; active?: boolean; internal?: boolean; canada?: boolean; sf?: 'matched' | 'unmatched'; limit?: number; offset?: number },
+  o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: ClientSort; dir?: 'asc' | 'desc'; active?: boolean; internal?: boolean; canada?: boolean; sf?: 'matched' | 'unmatched'; limit?: number; offset?: number },
 ): Promise<{ rows: ClientRow[]; total: number }> {
   // A client renamed in its Migration Plan's review shows the new name here too, while the built name still matches.
   const renames = new Map<string, { name: string; label: string; by: string }>()
@@ -333,10 +335,35 @@ export async function listClients(
       return !!a && (a.name.toLowerCase().includes(needle) || (a.company ?? '').toLowerCase().includes(needle) || a.accountId.toLowerCase() === needle)
     })
   })
+  // Any column, either way (Scott, 2 December 2026). Clients without a value (no Salesforce account, no ARR) stay
+  // last both ways; ties go A-Z.
   const sort = o.sort ?? 'reports'
-  rows = rows.sort((a, b) =>
-    sort === 'arr' ? (sfOf(b.clientId).account?.arr ?? -1) - (sfOf(a.clientId).account?.arr ?? -1) || a.name.localeCompare(b.name) : sort === 'name' ? a.name.localeCompare(b.name) : sort === 'logins' ? b.logins30 - a.logins30 || b.activeUsers - a.activeUsers || a.name.localeCompare(b.name) : sort === 'users' ? b.users - a.users || a.name.localeCompare(b.name) : b.reports - a.reports || b.magSearches - a.magSearches || mcount.get(b.clientId)! - mcount.get(a.clientId)! || b.activeUsers - a.activeUsers || a.name.localeCompare(b.name),
-  )
+  const dir = (o.dir ?? SORT_DEFAULT_DIR[sort]) === 'asc' ? 1 : -1
+  const acc = (c: (typeof all)[number]) => sfOf(c.clientId).account
+  const key: Record<ClientSort, (c: (typeof all)[number]) => number | string | null> = {
+    name: (c) => c.name.toLowerCase(),
+    sf: (c) => acc(c)?.name.toLowerCase() ?? null,
+    arr: (c) => acc(c)?.arr ?? null,
+    lob: (c) => acc(c)?.lineOfBusiness?.toLowerCase() ?? null,
+    team: (c) => acc(c)?.reps[0]?.name.toLowerCase() ?? null,
+    contract: (c) => acc(c)?.contractEnd ?? null,
+    platforms: (c) => (c.platforms as Platform[]).length,
+    users: (c) => c.users,
+    logins: (c) => c.logins30,
+    reports: (c) => c.reports,
+  }
+  const k = key[sort] ?? key.reports
+  // Reports ties: Magnifier searches, then Magnifier reports, then active users (the list's long-standing order).
+  const tie = (a: (typeof all)[number], b: (typeof all)[number]) =>
+    sort === 'reports' ? b.magSearches - a.magSearches || mcount.get(b.clientId)! - mcount.get(a.clientId)! || b.activeUsers - a.activeUsers : sort === 'logins' ? b.activeUsers - a.activeUsers : 0
+  const vals = new Map(rows.map((c) => [c.clientId, k(c)]))
+  rows = rows.sort((a, b) => {
+    const x = vals.get(a.clientId) ?? null
+    const y = vals.get(b.clientId) ?? null
+    if (x === null || y === null) return x === y ? a.name.localeCompare(b.name) : x === null ? 1 : -1
+    const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))
+    return dir * c || dir * -tie(a, b) || a.name.localeCompare(b.name)
+  })
   const total = rows.length
   const page = rows.slice(o.offset ?? 0, (o.offset ?? 0) + (o.limit ?? 100))
   return {

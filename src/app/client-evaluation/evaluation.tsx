@@ -23,6 +23,7 @@ import type { MigrationPlan, PlanAccount, PlanSavedView, PlanUser, PlanWorkspace
 import { migratesAsAlert, TIER_LABEL, TIER_SHORT, type SearchAlert, type Tier } from '@/lib/client-eval/tier-labels'
 import { csvField } from '@/lib/client-eval/csv'
 import type { ClientRow, PersonRow, SourceInfo } from '@/lib/client-eval/store'
+import { SORT_DEFAULT_DIR, type ClientSort } from '@/lib/client-eval/sorts'
 import { memberKey, PLATFORM_LABEL, PLATFORMS, SNAPSHOT_ONLY, type Ent360, type EntClassic, type EntMagnifier, type Entitlements, type Platform } from '@/lib/client-eval/types'
 
 type Source = SourceInfo & { refreshable: boolean }
@@ -297,10 +298,45 @@ type Popup =
   | { kind: 'sf-shared'; sfdcId: string; name: string }
   | { kind: 'sf-exports' }
 
+const SORT_LABEL: Record<ClientSort, string> = {
+  reports: '360 reports',
+  users: 'Users',
+  logins: 'Recent logins',
+  arr: 'ARR',
+  contract: 'Contract end',
+  name: 'Client name',
+  sf: 'Salesforce account',
+  lob: 'Line of business',
+  team: 'Account owner',
+  platforms: 'Platforms',
+}
+
+/** A column heading that sorts the list; the arrow shows the way. */
+function SortTh({ k, sort, dir, onSort, num, title, children }: { k: ClientSort; sort: ClientSort; dir: 'asc' | 'desc'; onSort: (k: ClientSort) => void; num?: boolean; title?: string; children: React.ReactNode }) {
+  const on = sort === k
+  return (
+    <th className={num ? 'ce-num' : undefined} aria-sort={on ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'} title={title}>
+      <button type="button" className={`ce-sort-th${on ? ' ce-on' : ''}`} onClick={() => onSort(k)}>
+        {children}
+        <span className="ce-sort-arrow" aria-hidden>
+          {on ? (dir === 'asc' ? '▲' : '▼') : '↕'}
+        </span>
+      </button>
+    </th>
+  )
+}
+
 export function ClientEvaluation({ contact }: { contact: string }) {
   const [q, setQ] = useState('')
   const [platform, setPlatform] = useState('all')
-  const [sort, setSort] = useState('reports')
+  const [sort, setSortKey] = useState<ClientSort>('reports')
+  // Either way on any column (Scott, 2 December 2026): a column's first click sorts its natural way, the next flips it.
+  const [dir, setDir] = useState<'asc' | 'desc'>(SORT_DEFAULT_DIR.reports)
+  const setSort = (k: ClientSort) => {
+    setSortKey(k)
+    setDir(SORT_DEFAULT_DIR[k])
+  }
+  const sortBy = (k: ClientSort) => (k === sort ? setDir((d) => (d === 'asc' ? 'desc' : 'asc')) : setSort(k))
   const [active, setActive] = useState(true)
   const [internal, setInternal] = useState(false)
   // Canada is left out of the analysis unless asked for (Scott, 24 November 2026).
@@ -326,7 +362,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
   const push = (p: Popup) => setStack((s) => [...s, p])
   const pop = () => setStack((s) => s.slice(0, -1))
 
-  const params = useMemo(() => ({ op: 'clients', q, platform, sort, active: active ? '1' : '0', internal: internal ? '1' : '0', canada: noCanada ? '0' : '1', sf: sfFilter }), [q, platform, sort, active, internal, noCanada, sfFilter])
+  const params = useMemo(() => ({ op: 'clients', q, platform, sort, dir, active: active ? '1' : '0', internal: internal ? '1' : '0', canada: noCanada ? '0' : '1', sf: sfFilter }), [q, platform, sort, dir, active, internal, noCanada, sfFilter])
   useEffect(() => {
     let live = true
     const t = setTimeout(async () => {
@@ -385,13 +421,16 @@ export function ClientEvaluation({ contact }: { contact: string }) {
           <option value="magnifier">Magnifier</option>
           <option value="multi">On 2+ platforms</option>
         </select>
-        <select id="ce-sort" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort">
-          <option value="reports">Most 360 reports</option>
-          <option value="users">Most users</option>
-          <option value="logins">Most recent logins</option>
-          <option value="arr">Highest ARR</option>
-          <option value="name">A–Z</option>
+        <select id="ce-sort" value={sort} onChange={(e) => setSort(e.target.value as ClientSort)} aria-label="Sort by">
+          {(Object.keys(SORT_LABEL) as ClientSort[]).map((k) => (
+            <option key={k} value={k}>
+              Sort: {SORT_LABEL[k]}
+            </option>
+          ))}
         </select>
+        <button type="button" className="btn ce-sm" onClick={() => setDir((d) => (d === 'asc' ? 'desc' : 'asc'))} title={dir === 'asc' ? 'Ascending: click for descending' : 'Descending: click for ascending'} aria-label={`Sort ${dir === 'asc' ? 'ascending' : 'descending'}`}>
+          {dir === 'asc' ? '↑ Asc' : '↓ Desc'}
+        </button>
         <select id="ce-sf" value={sfFilter} onChange={(e) => setSfFilter(e.target.value)} aria-label="Salesforce match">
           <option value="all">Salesforce: all</option>
           <option value="matched">Matched to Salesforce</option>
@@ -449,14 +488,30 @@ export function ClientEvaluation({ contact }: { contact: string }) {
           <thead>
             <tr>
               <th className="ce-pick" />
-              <th>Client</th>
-              <th title="The client's Salesforce account: matched from its accounts, or set by hand">Salesforce</th>
-              <th className="ce-num" title="Salesforce: ARR this year">ARR</th>
-              <th title="Salesforce: line of business and segment">Line of business</th>
-              <th title="Salesforce: the account owner, client partners, CSMs and reps">Account team</th>
-              <th>Platforms</th>
-              <th className="ce-num" title="Distinct people across the platforms, by email. Active / all.">Users</th>
-              <th className="ce-num" title="360: reports used in 2026. Magnifier: distinct reports set up across the client's Magnifier accounts.">Reports</th>
+              <SortTh k="name" sort={sort} dir={dir} onSort={sortBy}>
+                Client
+              </SortTh>
+              <SortTh k="sf" sort={sort} dir={dir} onSort={sortBy} title="The client's Salesforce account: matched from its accounts, or set by hand">
+                Salesforce
+              </SortTh>
+              <SortTh k="arr" sort={sort} dir={dir} onSort={sortBy} num title="Salesforce: ARR this year">
+                ARR
+              </SortTh>
+              <SortTh k="lob" sort={sort} dir={dir} onSort={sortBy} title="Salesforce: line of business and segment">
+                Line of business
+              </SortTh>
+              <SortTh k="team" sort={sort} dir={dir} onSort={sortBy} title="Salesforce: the account owner, client partners, CSMs and reps. Sorts by the owner.">
+                Account team
+              </SortTh>
+              <SortTh k="platforms" sort={sort} dir={dir} onSort={sortBy} title="Sorts by how many platforms">
+                Platforms
+              </SortTh>
+              <SortTh k="users" sort={sort} dir={dir} onSort={sortBy} num title="Distinct people across the platforms, by email. Active / all.">
+                Users
+              </SortTh>
+              <SortTh k="reports" sort={sort} dir={dir} onSort={sortBy} num title="360: reports used in 2026. Magnifier: distinct reports set up across the client's Magnifier accounts.">
+                Reports
+              </SortTh>
               <th>Entitlements</th>
             </tr>
           </thead>
