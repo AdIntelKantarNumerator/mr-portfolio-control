@@ -13,7 +13,7 @@ import type { ProfileSummary } from '@/lib/client-eval/profiles'
 import type { UsageClient } from '@/lib/client-eval/ratings-usage'
 import type { InactiveAccount } from '@/lib/client-eval/inactive'
 import { ACCOUNT_TYPE_LABEL, COUNTRIES, ENTITY_TYPE, MEDIA, mediaGroupOf, PACKAGES, rollupMedia, rollupNames, SET_LABEL, type CountryCode, type SetKey } from '@/lib/client-eval/migration/catalog'
-import { itemKey, type AccountsEdit, type AddedItem, type EditKind, type EditMark, type PlanEdit, type WorkspaceEdit } from '@/lib/client-eval/migration/edits'
+import { CLIENT_TARGET, itemKey, type AccountsEdit, type AddedItem, type EditKind, type EditMark, type PlanEdit, type WorkspaceEdit } from '@/lib/client-eval/migration/edits'
 import type { GpcHit } from '@/lib/client-eval/migration/gpc-search'
 import { impactLists } from '@/lib/client-eval/migration/impact'
 import type { SfAccount } from '@/lib/client-eval/salesforce'
@@ -400,7 +400,8 @@ export function ClientEvaluation({ contact }: { contact: string }) {
                   <td>
                     <button type="button" className="ce-name" onClick={() => setOpen(isOpen ? null : c.id)} aria-expanded={isOpen}>
                       <span className="ce-caret">{isOpen ? '▾' : '▸'}</span>
-                      <b>{c.name}</b>
+                      <b title={c.renamed ? `Renamed by ${c.renamed.by} (was ${c.renamed.from})` : undefined}>{c.name}</b>
+                      {c.renamed ? <span className="ce-edited-dot" aria-label="Renamed in review" /> : null}
                     </button>
                     <div className="ce-sub">
                       {c.members.length > 1 ? `${c.members.length} accounts` : '1 account'}
@@ -535,7 +536,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
 
       {top?.kind === 'account' ? <AccountPopup k={top.key} onClose={pop} /> : null}
       {top?.kind === 'ratings' ? <RatingsUsagePopup onClose={pop} /> : null}
-      {top?.kind === 'plan' ? <MigrationPlanPopup subject={top.subject} onClose={pop} /> : null}
+      {top?.kind === 'plan' ? <MigrationPlanPopup subject={top.subject} onClose={pop} onRenamed={() => setTick((t) => t + 1)} /> : null}
       {top?.kind === 'inactive' ? <InactivePopup onClose={pop} onAccount={(key) => push({ kind: 'account', key })} /> : null}
       {top?.kind === 'people' ? (
         <PeoplePopup client={top.client} initialPlatform={top.platform} onClose={pop} onReports={(usrId, who) => push({ kind: 'reports', usrId, who })} onMagnifierReports={(accountKey, who) => push({ kind: 'mreports', accountKey, who })} onSearches={(user, account, who) => push({ kind: 'searches', user, account, who })} onProfiles={(usrId, who) => push({ kind: 'profiles', usrId, who })} />
@@ -1062,6 +1063,9 @@ function PlanBody({ plan, tab, ctx, salesforce }: { plan: MigrationPlan; tab: Pl
   if (tab === 'Summary')
     return (
       <>
+        <div className="ce-acct-head">
+          <NameField ctx={ctx} target={CLIENT_TARGET} name={plan.client} built={plan.clientRenamedFrom ?? plan.client} what="client name" />
+        </div>
         <div className="ce-plan-stats">
           <div className="ce-tile-blue" title="Insights Studio client accounts under one organization">
             <b>{n(plan.accounts.length)}</b>
@@ -1145,7 +1149,7 @@ function PlanBody({ plan, tab, ctx, salesforce }: { plan: MigrationPlan; tab: Pl
           return (
             <div key={a.key} className="ce-acct">
               <div className="ce-acct-head" title={a.why}>
-                <b className="ce-big">{a.name}</b>
+                <NameField ctx={ctx} target={a.key} name={a.name} built={a.renamedFrom ?? a.name} what="account name" />
                 <span className="ce-badge ce-360" title={a.type.why}>
                   {ACCOUNT_TYPE_LABEL[a.type.value]}
                 </span>
@@ -1496,6 +1500,43 @@ function EditButtons({ editing, onEdit, onSave, onCancel, busy, label }: { editi
   )
 }
 
+/** A client's or account's name, renamed in place; the edit names what it was built as. */
+function NameField({ ctx, target, name, built, what }: { ctx: EditCtx; target: string; name: string; built: string; what: string }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const save = async () => {
+    const v = (draft ?? '').replace(/\s+/g, ' ').trim()
+    if (!v || v === name) return setDraft(null)
+    if (v === built) await ctx.revert('name', target)
+    else await ctx.save('name', target, { name: v, label: built })
+    setDraft(null)
+  }
+  const m = ctx.marks[`name:${target}`]
+  return (
+    <span className="ce-name-edit">
+      {draft === null ? (
+        <b className="ce-big" title={m ? `Was ${built}` : undefined}>
+          {name}
+        </b>
+      ) : (
+        <input
+          className="ce-name-input"
+          value={draft}
+          autoFocus
+          maxLength={120}
+          aria-label={`New ${what}`}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void save()
+            if (e.key === 'Escape') setDraft(null)
+          }}
+        />
+      )}
+      <EditButtons editing={draft !== null} busy={ctx.busy} label={what} onEdit={() => setDraft(name)} onSave={() => void save()} onCancel={() => setDraft(null)} />
+      <EditedNote ctx={ctx} kind="name" target={target} />
+    </span>
+  )
+}
+
 /** The catalogue's media as the plan shows them: Linear TV, Magazines and Newspapers each one chip. */
 const MEDIA_CHIPS = (() => {
   const out = new Map<string, number[]>()
@@ -1515,7 +1556,7 @@ function MediaTile({ a, ctx }: { a: PlanAccount; ctx: EditCtx }) {
     setEditing(true)
   }
   async function save() {
-    await ctx.save('media', a.key, { ids: [...ids], label: a.name })
+    await ctx.save('media', a.key, { ids: [...ids], label: a.renamedFrom ?? a.name })
     setEditing(false)
   }
   return (
@@ -1587,7 +1628,7 @@ function PackageTile({ a, ctx, keepView }: { a: PlanAccount; ctx: EditCtx; keepV
     setEditing(true)
   }
   async function save() {
-    await ctx.save('package', a.key, { packages: [...pk], lookbackYears: years, includePreliminary: prelim, countries: [...countries], label: a.name })
+    await ctx.save('package', a.key, { packages: [...pk], lookbackYears: years, includePreliminary: prelim, countries: [...countries], label: a.renamedFrom ?? a.name })
     setEditing(false)
   }
   const toggle = <T,>(set: Set<T>, x: T) => {
@@ -2167,7 +2208,7 @@ interface PlanSubject {
   account: string | null
 }
 
-function MigrationPlanPopup({ subject: client, onClose }: { subject: PlanSubject; onClose: () => void }) {
+function MigrationPlanPopup({ subject: client, onClose, onRenamed }: { subject: PlanSubject; onClose: () => void; onRenamed?: () => void }) {
   const [view, setView] = useState<PlanResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<PlanTab>('Summary')
@@ -2234,6 +2275,7 @@ function MigrationPlanPopup({ subject: client, onClose }: { subject: PlanSubject
       await post({ op, client: client.id, kind, target, value })
       const r = await get<PlanResponse>({ op: 'plan', client: client.id })
       setView(r)
+      if (kind === 'name' && target === CLIENT_TARGET) onRenamed?.()
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -2258,12 +2300,12 @@ function MigrationPlanPopup({ subject: client, onClose }: { subject: PlanSubject
     }
   }
   const editCount = (tabs: readonly string[]) => {
-    const kinds = new Set<string>(tabs.includes('Accounts') ? ['media', 'package', 'accounts', 'user', 'workspace'] : [])
+    const kinds = new Set<string>(tabs.includes('Accounts') ? ['media', 'package', 'accounts', 'user', 'workspace', 'name'] : [])
     return Object.keys(view?.marks ?? {}).filter((k) => kinds.has(k.split(':')[0]!)).length
   }
 
   return (
-    <Modal title={`Migration Plan: ${client.name}`} onClose={onClose}>
+    <Modal title={`Migration Plan: ${plan?.client ?? client.name}`} onClose={onClose}>
       <div className="ce-pop ce-plan">
         <div className="ce-controls">
           {plan ? (

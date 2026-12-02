@@ -5,7 +5,7 @@
  */
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { Database } from '@/db/client'
-import { ceAccounts, ceClients, ceJudgments, ceMagSearches, ceOverrides, ceReports, ceSources, ceUsers } from '@/db/schema'
+import { ceAccounts, ceClients, ceJudgments, ceMagSearches, ceOverrides, cePlanEdits, ceReports, ceSources, ceUsers } from '@/db/schema'
 import { completeJson } from '@/lib/llm'
 import { clientIdOf, clientName, cluster, isCanadian, isInternal, links, type Ask, type Link, type MatchAccount, type Override } from './match'
 import { isHoldingFromList, listByMember } from './migration/list'
@@ -257,6 +257,8 @@ export async function sources(d: Database): Promise<SourceInfo[]> {
 export interface ClientRow {
   id: string
   name: string
+  /** Renamed in plan review: the name as built, and who renamed it. */
+  renamed?: { from: string; by: string }
   platforms: Platform[]
   users: number
   activeUsers: number
@@ -284,7 +286,16 @@ export async function listClients(
   d: Database,
   o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: 'reports' | 'name' | 'users' | 'logins'; active?: boolean; internal?: boolean; canada?: boolean; limit?: number; offset?: number },
 ): Promise<{ rows: ClientRow[]; total: number }> {
-  const all = await d.select().from(ceClients)
+  // A client renamed in its Migration Plan's review shows the new name here too, while the built name still matches.
+  const renames = new Map<string, { name: string; label: string; by: string }>()
+  for (const r of await d.select().from(cePlanEdits).where(and(eq(cePlanEdits.kind, 'name'), eq(cePlanEdits.target, 'client')))) {
+    const v = r.value as { name?: string; label?: string }
+    if (v.name && v.label) renames.set(r.clientId, { name: v.name, label: v.label, by: r.byName || r.by || 'someone' })
+  }
+  const all = (await d.select().from(ceClients)).map((c) => {
+    const rn = renames.get(c.clientId)
+    return rn && rn.label === c.name ? { ...c, name: rn.name, renamed: { from: c.name, by: rn.by } } : { ...c, renamed: undefined }
+  })
   const needle = (o.q ?? '').trim().toLowerCase()
   const accts = await d.select({ platform: ceAccounts.platform, accountId: ceAccounts.accountId, name: ceAccounts.name, company: ceAccounts.company, active: ceAccounts.active, users: ceAccounts.users, activeUsers: ceAccounts.activeUsers, reports: ceAccounts.reports, summary: ceAccounts.summary }).from(ceAccounts)
   const acct = new Map(accts.map((a) => [memberKey(a.platform as Platform, a.accountId), a]))
@@ -327,6 +338,7 @@ export async function listClients(
     rows: page.map((c) => ({
       id: c.clientId,
       name: c.name,
+      renamed: c.renamed,
       platforms: c.platforms as Platform[],
       users: c.users,
       activeUsers: c.activeUsers,

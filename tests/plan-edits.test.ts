@@ -150,3 +150,22 @@ test('a moved account leaves its client and joins the other', () => {
   const groups = after.map((c) => c.members.join(','))
   assert.deepEqual(groups.sort(), ['360:1', '360:2,360:3'])
 })
+
+test('names: the client and an account renamed, other edits still find the account', () => {
+  const r = applyEdits(plan(), [
+    e('name', 'client', { name: 'Sinclair Inc.', label: 'Sinclair' }),
+    e('name', 'A1', { name: 'Sinclair Broadcast', label: 'Sinclair' }),
+    e('media', 'A1', { ids: [101], label: 'Sinclair' }),
+  ])
+  assert.equal(r.plan.client, 'Sinclair Inc.')
+  assert.equal(r.plan.clientRenamedFrom, 'Sinclair')
+  assert.equal(r.plan.organization.name, 'Sinclair Inc.')
+  const a = r.plan.accounts.find((x) => x.key === 'A1')!
+  assert.equal(a.name, 'Sinclair Broadcast')
+  assert.equal(a.renamedFrom, 'Sinclair')
+  assert.equal(r.stale.length, 0, 'the media edit names the account as built')
+  assert.equal(r.marks['name:A1']!.by, 'Scott')
+  assert.equal(applyEdits(plan(), [e('name', 'client', { name: 'X', label: 'Not Sinclair' })]).stale.length, 1)
+  assert.throws(() => cleanEdit('name', { name: '   ', label: 'A' }), /empty/)
+  assert.deepEqual(cleanEdit('name', { name: '  Sinclair   Inc. ', label: 'Sinclair' }), { name: 'Sinclair Inc.', label: 'Sinclair' })
+})

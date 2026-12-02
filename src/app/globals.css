@@ -2927,6 +2927,9 @@ button.ce-badge { cursor: pointer; }
 .ce-approved { color: var(--green); font-weight: 650; }
 .ce-edited { display: inline-flex; gap: 8px; align-items: center; color: var(--violet); font-weight: 600; margin-top: 6px; }
 .ce-edited .ce-link { font-weight: 600; }
+.ce-name-edit { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ce-name-edit .ce-edited { margin-top: 0; }
+.ce-name-input { font-size: 1.1em; font-weight: 700; padding: 2px 6px; min-width: min(320px, 60vw); }
 .ce-tile h5 .ce-edit-btns, .ce-tile h5 > .ce-icon-btn { margin-left: auto; }
 .ce-tile h5 { display: flex; align-items: center; gap: 6px; }
 .ce-edit-btns { display: inline-flex; gap: 4px; }

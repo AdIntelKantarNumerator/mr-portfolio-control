@@ -5,9 +5,9 @@ import { and, desc, eq } from 'drizzle-orm'
 import type { Database } from '@/db/client'
 import { cePlanEdits, cePlanReviews } from '@/db/schema'
 import { COUNTRIES, MEDIA, packageByKey, SET_TYPE } from './catalog'
-import type { AccountsEdit, EditKind, EditValue, MediaEdit, PackageEdit, PlanEdit, UserEdit, WorkspaceEdit } from './edits'
+import type { AccountsEdit, EditKind, EditValue, MediaEdit, NameEdit, PackageEdit, PlanEdit, UserEdit, WorkspaceEdit } from './edits'
 
-export const EDIT_KINDS: EditKind[] = ['media', 'package', 'accounts', 'user', 'workspace']
+export const EDIT_KINDS: EditKind[] = ['media', 'package', 'accounts', 'user', 'workspace', 'name']
 export type Section = 'setup' | 'preconfig'
 
 export async function readEdits(d: Database, clientId: string): Promise<PlanEdit[]> {
@@ -37,6 +37,11 @@ export function cleanEdit(kind: EditKind, raw: unknown): EditValue {
     const assign: Record<string, string> = {}
     for (const [k, to] of Object.entries((v.assign ?? {}) as Record<string, unknown>).slice(0, 500)) if (/^(360|magnifier|classic):/.test(k) && typeof to === 'string' && to.length <= 200) assign[k] = to
     return { assign } satisfies AccountsEdit
+  }
+  if (kind === 'name') {
+    const name = str(v.name, 120).replace(/\s+/g, ' ').trim()
+    if (!name) throw new Error('A name cannot be empty.')
+    return { name, label: str(v.label) } satisfies NameEdit
   }
   if (kind === 'user') return { create: v.create === true, label: str(v.label) } satisfies UserEdit
   const added = (Array.isArray(v.added) ? v.added : [])

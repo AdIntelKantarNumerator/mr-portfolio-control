@@ -28,6 +28,8 @@ export interface PlanMedia {
 export interface PlanAccount {
   key: string
   name: string
+  /** The name the builder gave it, when a reviewer renamed it (edits.ts). */
+  renamedFrom?: string
   type: Reasoned<AccountType>
   /** The legacy accounts it replaces, "platform:id". */
   from: Array<{ key: string; platform: Platform; name: string; activeUsers: number }>
@@ -181,6 +183,8 @@ export interface MigrationPlan {
   version: number
   clientId: string
   client: string
+  /** The client name the builder gave, when a reviewer renamed it (edits.ts). */
+  clientRenamedFrom?: string
   built: string
   depth: 'full' | 'light'
   summary: string[]

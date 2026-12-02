@@ -8,6 +8,7 @@
  *   accounts   which Insights Studio account each legacy account goes into ("new" splits it into its own)
  *   user       whether a user is created
  *   workspace  "don't migrate", items removed, GPC entities added
+ *   name       the client's name (target "client") or an account's (target its key)
  *
  * An edit names what it was made on (an account's or workspace's name, a user's): when a rebuild changes what that
  * key means, the edit is not applied and is listed as stale, rather than landing on the wrong thing.
@@ -17,7 +18,7 @@
 import { COUNTRIES, MEDIA, packageByKey, PREMIUM_MEDIA, SET_TYPE, type CountryCode, type SetKey } from './catalog'
 import type { MigrationPlan, PlanAccount, PlanWorkspaceItem } from './types'
 
-export type EditKind = 'media' | 'package' | 'accounts' | 'user' | 'workspace'
+export type EditKind = 'media' | 'package' | 'accounts' | 'user' | 'workspace' | 'name'
 
 export interface MediaEdit {
   ids: number[]
@@ -53,7 +54,16 @@ export interface WorkspaceEdit {
   label: string
 }
 
-export type EditValue = MediaEdit | PackageEdit | AccountsEdit | UserEdit | WorkspaceEdit
+export interface NameEdit {
+  name: string
+  /** The name as built: other edits keep naming the account by it. */
+  label: string
+}
+
+/** The client's own name edit has this target. */
+export const CLIENT_TARGET = 'client'
+
+export type EditValue = MediaEdit | PackageEdit | AccountsEdit | UserEdit | WorkspaceEdit | NameEdit
 
 export interface PlanEdit {
   kind: EditKind
@@ -206,6 +216,30 @@ export function applyEdits(built: MigrationPlan, edits: PlanEdit[]): EditedPlan 
       s.items.unshift({ entityType: x.entityType, name: x.name, legacy: { platform: 'edit', list: `Added by ${who(e)}`, id: `gpc:${x.id}` }, gpc: { id: x.id, name: x.name, how: `Added by ${who(e)}${x.detail ? ` (${x.detail})` : ''}` }, added: true })
     }
     w.sets = w.sets.filter((s) => s.items.length || s.more)
+    mark(e)
+  }
+
+  // 5. Names, last: the other edits name an account by the name it was built with.
+  for (const e of of('name')) {
+    const v = e.value as NameEdit
+    if (e.target === CLIENT_TARGET) {
+      if (plan.client !== v.label) {
+        stale.push({ kind: e.kind, target: e.target, label: v.label, by: who(e) })
+        continue
+      }
+      if (plan.organization.name === plan.client) plan.organization = { name: v.name, why: `Renamed by ${who(e)} (was ${v.label}).` }
+      plan.clientRenamedFrom = plan.client
+      plan.client = v.name
+      mark(e)
+      continue
+    }
+    const a = plan.accounts.find((x) => x.key === e.target)
+    if (!a || a.name !== v.label) {
+      stale.push({ kind: e.kind, target: e.target, label: v.label, by: who(e) })
+      continue
+    }
+    a.renamedFrom = a.name
+    a.name = v.name
     mark(e)
   }
 
