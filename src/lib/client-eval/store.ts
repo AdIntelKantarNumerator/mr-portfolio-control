@@ -286,7 +286,7 @@ export interface ClientRow {
 
 export async function listClients(
   d: Database,
-  o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: ClientSort; dir?: 'asc' | 'desc'; active?: boolean; internal?: boolean; canada?: boolean; sf?: 'matched' | 'unmatched'; limit?: number; offset?: number },
+  o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: ClientSort; dir?: 'asc' | 'desc'; active?: boolean; internal?: boolean; canada?: boolean; sf?: 'matched' | 'unmatched' | 'ai'; limit?: number; offset?: number },
 ): Promise<{ rows: ClientRow[]; total: number }> {
   // A client renamed in its Migration Plan's review shows the new name here too, while the built name still matches.
   const renames = new Map<string, { name: string; label: string; by: string }>()
@@ -321,6 +321,7 @@ export async function listClients(
   let rows = all.filter((c) => {
     if (o.sf === 'matched' && !sfOf(c.clientId).account) return false
     if (o.sf === 'unmatched' && sfOf(c.clientId).account) return false
+    if (o.sf === 'ai' && sfOf(c.clientId).how !== 'ai') return false
     const ps = c.platforms as Platform[]
     if (o.platform === 'multi' ? ps.length < 2 : o.platform && o.platform !== 'all' && !ps.includes(o.platform)) return false
     if (o.active && !c.active) return false

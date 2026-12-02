@@ -32,7 +32,7 @@ export const REP_FIELDS: Array<[string, string]> = [
 ]
 
 export const ACCOUNT_SELECT = `SELECT Id, Name, Type, Client_Segment__c, CE_Segment__c, Line_of_Business__c, ARR_Current_Year__c, Client_Partner_Tier__c,
-  Next_Renewal_Date__c, churnzero_vx1_external_id__c, churnzero_vx2_external_id__c, ${REP_FIELDS.map(([f]) => `${f}.Name`).join(', ')}
+  Next_Renewal_Date__c, Website, ParentId, churnzero_vx1_external_id__c, churnzero_vx2_external_id__c, ${REP_FIELDS.map(([f]) => `${f}.Name`).join(', ')}
   FROM Account`
 
 const s = (v: unknown) => (v == null || v === '' ? null : String(v).trim())
@@ -54,6 +54,8 @@ export function accountRow(r: Rec, source: 'production' | 'sandbox') {
     vx2: s(r.churnzero_vx2_external_id__c),
     type: s(r.Type),
     contractEnd: s(r.Next_Renewal_Date__c),
+    website: s(r.Website),
+    parentId: s(r.ParentId),
     reps,
     source,
   }

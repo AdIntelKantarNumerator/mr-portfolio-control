@@ -39,7 +39,7 @@ export async function clientsCsv(d: Database, filter: ClientFilter): Promise<{ c
         c.id,
         a?.sfdcId ?? '',
         a?.name ?? '',
-        sf.how === 'edited' ? `Set by ${sf.link?.by}` : sf.how === 'auto' ? 'Matched' : 'No match',
+        sf.how === 'edited' ? `Set by ${sf.link?.by}` : sf.how === 'auto' ? 'Matched' : sf.how === 'ai' ? `Best guess (${sf.ai?.confidence}): ${sf.ai?.why ?? ''}` : 'No match',
         sf.shared ? sf.shared + 1 : '',
         a?.arr ?? '',
         a?.lineOfBusiness ?? '',

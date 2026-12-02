@@ -2782,7 +2782,33 @@ export const ceSfAccounts = pgTable('ce_sf_accounts', {
   contractEnd: date('contract_end', { mode: 'string' }),
   /** The account team: [{ role, name }] from the account's user fields (owner, client partners, CSMs, reps). */
   reps: jsonb('reps').notNull().default([]),
+  /** The account's website, for matching clients by their users' email domains. */
+  website: text('website'),
+  /** Salesforce's parent account (ParentId): a station's group, an agency's holding company. */
+  parentId: text('parent_id'),
   loadedAt: timestamp('loaded_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
+ * A client's Salesforce account picked by the model when nothing else matched it (Scott, 2 December 2026: "make the
+ * match, but have an icon that indicates it's a best guess"): candidates found by name, email domain and Salesforce's
+ * parent accounts (sf-ai-match.ts), the model choosing one or none. sfdc_id null: none fitted. A reviewer can reject
+ * it (rejected) or confirm it, which makes it a hand-set link. hash: what it was decided from, so a rerun only asks
+ * again when that changed.
+ */
+export const ceSfAi = pgTable('ce_sf_ai', {
+  clientId: text('client_id').primaryKey(),
+  sfdcId: text('sfdc_id'),
+  /** high | medium | low */
+  confidence: text('confidence'),
+  why: text('why'),
+  /** The candidates the model was shown: [{ id, name }]. */
+  candidates: jsonb('candidates').notNull().default([]),
+  hash: text('hash').notNull(),
+  model: text('model'),
+  rejected: boolean('rejected').notNull().default(false),
+  rejectedBy: text('rejected_by'),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
 })
 
 /**

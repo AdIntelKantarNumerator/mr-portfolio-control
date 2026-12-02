@@ -72,25 +72,28 @@ function Badge({ p, onClick, title }: { p: Platform; onClick?: () => void; title
 function Sources({ contact, onReady }: { contact: string; onReady: () => void }) {
   const [list, setList] = useState<Source[] | null>(null)
   const [sf, setSf] = useState<SfSourceInfo | null>(null)
+  const [ai, setAi] = useState<SfSourceInfo | null>(null)
   const [confirm, setConfirm] = useState<Platform | 'salesforce' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const running = (list?.some((s) => s.status === 'running') ?? false) || sf?.status === 'running'
+  const running = (list?.some((s) => s.status === 'running') ?? false) || sf?.status === 'running' || ai?.status === 'running'
   const was = useRef(false)
 
   const load = useCallback(async () => {
     try {
-      const r = await get<{ sources: Source[]; salesforce: SfSourceInfo }>({ op: 'sources' })
+      const r = await get<{ sources: Source[]; salesforce: SfSourceInfo; salesforceAi: SfSourceInfo }>({ op: 'sources' })
       setList(r.sources)
       setSf(r.salesforce)
+      setAi(r.salesforceAi)
     } catch (e) {
       setError((e as Error).message)
     }
   }, [])
   useEffect(() => {
-    get<{ sources: Source[]; salesforce: SfSourceInfo }>({ op: 'sources' }).then(
+    get<{ sources: Source[]; salesforce: SfSourceInfo; salesforceAi: SfSourceInfo }>({ op: 'sources' }).then(
       (r) => {
         setList(r.sources)
         setSf(r.salesforce)
+        setAi(r.salesforceAi)
       },
       (e) => setError((e as Error).message),
     )
@@ -105,6 +108,16 @@ function Sources({ contact, onReady }: { contact: string; onReady: () => void })
     const t = setInterval(load, 2000)
     return () => clearInterval(t)
   }, [running, load, onReady])
+
+  async function runAi() {
+    setError(null)
+    try {
+      await post({ op: 'sf-ai-run' })
+      await load()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
 
   async function refresh(p: Platform | 'salesforce') {
     setConfirm(null)
@@ -203,7 +216,28 @@ function Sources({ contact, onReady }: { contact: string; onReady: () => void })
                 {sf.status === 'failed' ? <span className="ce-bad">Last refresh failed: {sf.error}</span> : null}
               </div>
             )}
-            <div className="ce-source-note">{sf.refreshable ? 'Refreshes nightly at 2 a.m. ET. Read only.' : `Ping ${contact} to refresh.`}</div>
+            {ai ? (
+              <div className="ce-source-meta">
+                {ai.status === 'running' ? (
+                  <span>AI matching: {ai.step ?? 'working'}…</span>
+                ) : (
+                  <>
+                    {ai.counts ? (
+                      <span title="The model's best guesses for clients nothing else matched, after each refresh">
+                        AI matching: {n(ai.counts.picked ?? 0)} guessed of {n(ai.counts.asked ?? 0)} asked{ai.loadedAt ? ` · ${when(ai.loadedAt)}` : ''}
+                      </span>
+                    ) : (
+                      <span>AI matching: not run yet</span>
+                    )}
+                    {ai.status === 'failed' ? <span className="ce-bad">{ai.error}</span> : null}
+                    <button type="button" className="ce-link" onClick={() => void runAi()} title="Ask the model about every client with no Salesforce match whose details changed since it last looked">
+                      Run AI matching
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : null}
+            <div className="ce-source-note">{sf.refreshable ? 'Refreshes nightly at 2 a.m. ET, then AI matching. Read only.' : `Ping ${contact} to refresh.`}</div>
           </div>
         ) : null}
       </div>
@@ -212,7 +246,7 @@ function Sources({ contact, onReady }: { contact: string; onReady: () => void })
         <Modal title={`Refresh ${confirm === 'salesforce' ? 'Salesforce' : PLATFORM_LABEL[confirm]}?`} onClose={() => setConfirm(null)}>
           <p>
             {confirm === 'salesforce'
-              ? 'This reads every Salesforce account again (read only) and re-matches them to the clients. It takes a minute or two. Accounts set by hand stay as they are.'
+              ? 'This reads every Salesforce account again (read only) and re-matches them to the clients, then asks the model about clients still unmatched. It takes a few minutes. Accounts set by hand stay as they are.'
               : `This reads every ${PLATFORM_LABEL[confirm]} client, user and entitlement again and rebuilds the client list. It takes a few minutes. The current snapshot stays on screen until it finishes.`}
           </p>
           <div className="pd-actions">
@@ -435,6 +469,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
           <option value="all">Salesforce: all</option>
           <option value="matched">Matched to Salesforce</option>
           <option value="unmatched">No Salesforce match</option>
+          <option value="ai">Best guesses (AI) to check</option>
         </select>
         <label className="ce-tick">
           <input id="ce-active" type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active only
@@ -3641,6 +3676,18 @@ function SfCell({ clientId, sf, onChanged, onShared, wide }: { clientId: string;
       setBusy(false)
     }
   }
+  async function reject() {
+    setBusy(true)
+    setError(null)
+    try {
+      await post({ op: 'sf-ai-reject', client: clientId })
+      onChanged()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   async function revert() {
     setBusy(true)
     setError(null)
@@ -3666,6 +3713,13 @@ function SfCell({ clientId, sf, onChanged, onShared, wide }: { clientId: string;
                 ⧉ {n(sf.shared + 1)}
               </button>
             ) : null}
+            {sf.how === 'ai' && sf.ai ? (
+              <span className={`ce-badge ce-sf-guess ce-sf-guess-${sf.ai.confidence}`} title={`Best guess by the model (${sf.ai.confidence} confidence), not confirmed.
+${sf.ai.why ?? ''}
+Confirm it, reject it, or set the right account with ✎.`}>
+                ≈ best guess
+              </span>
+            ) : null}
             {!sf.real ? (
               <span className="ce-badge ce-warn" title="Not a production Salesforce account">
                 sandbox
@@ -3688,6 +3742,25 @@ function SfCell({ clientId, sf, onChanged, onShared, wide }: { clientId: string;
               +{n(sf.others.length)} more matched
             </span>
           ) : null}
+        </div>
+      ) : null}
+      {sf.how === 'ai' && a ? (
+        <div className="ce-edited ce-sm">
+          <button type="button" className="ce-link" disabled={busy} onClick={() => void save(a.sfdcId)} title="This is the right account: keep it as set by you">
+            ✓ Confirm
+          </button>
+          <button type="button" className="ce-link" disabled={busy} onClick={() => void reject()} title="Not this account: back to no match (reruns leave it alone)">
+            ✕ Reject
+          </button>
+        </div>
+      ) : null}
+      {!a && sf.ai?.possible ? (
+        <div className="ce-muted ce-sm" title={`The model's low-confidence guess, not counted as a match.
+${sf.ai.why ?? ''}`}>
+          Possible: {sf.ai.possible.name}{' '}
+          <button type="button" className="ce-link" disabled={busy} onClick={() => void save(sf.ai!.possible!.sfdcId)}>
+            Use it
+          </button>
         </div>
       ) : null}
       {sf.how === 'edited' && sf.link ? (

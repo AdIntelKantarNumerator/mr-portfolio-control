@@ -5,7 +5,9 @@
  * (scripts/load-salesforce.ts). A client's account is, in order:
  *   1. the one set by hand (ce_sf_links), verified as a real Salesforce account when saved, with who and when;
  *   2. its automatic match: the Salesforce accounts matched to its legacy accounts (Migration Account List, Magnifier
- *      code, 360 license group), the largest ARR first.
+ *      code, 360 license group), the largest ARR first;
+ *   3. the model's best guess (sf-ai-match.ts), when high or medium confidence and not rejected; a low one is only
+ *      shown as possible.
  * A migration can be approved only once the client has a production Salesforce account.
  *
  * Sandbox data is for local work only (Scott, 30 November 2026): the loader refuses to write it anywhere but the
@@ -13,7 +15,7 @@
  */
 import { and, eq, ilike, inArray, or, sql } from 'drizzle-orm'
 import type { Database } from '@/db/client'
-import { ceClients, ceSfAccounts, ceSfLinks } from '@/db/schema'
+import { ceClients, ceSfAccounts, ceSfAi, ceSfLinks } from '@/db/schema'
 import { accountRow, ACCOUNT_SELECT, looksLikeAccountId, sfConfigFromEnv, soql } from './sf-api'
 
 export interface SfRep {
@@ -43,8 +45,10 @@ export interface SfAccount {
 /** A client's Salesforce account. */
 export interface SfMatch {
   account: SfAccount | null
-  /** "edited": set by hand (link); "auto": matched; "none". */
-  how: 'edited' | 'auto' | 'none'
+  /** "edited": set by hand (link); "auto": matched by id; "ai": the model's best guess; "none". */
+  how: 'edited' | 'auto' | 'ai' | 'none'
+  /** The best guess: how sure, and why. On "ai", it is the account; on "none", a low-confidence possible one. */
+  ai: { confidence: string; why: string | null; at: string; possible: SfAccount | null } | null
   link: { by: string; at: string; autoSfdcId: string | null } | null
   /** Other Salesforce accounts matched automatically besides the one shown. */
   others: SfAccount[]
@@ -77,6 +81,7 @@ interface Index {
   byMember: Map<string, SfAccount[]>
   byId: Map<string, SfAccount>
   links: Map<string, typeof ceSfLinks.$inferSelect>
+  ai: Map<string, typeof ceSfAi.$inferSelect>
 }
 let cache: Index | null = null
 
@@ -85,9 +90,11 @@ async function index(d: Database): Promise<Index> {
   if (cache && Date.now() - cache.at < 60_000) return cache
   let rows: Row[] = []
   let links: Array<typeof ceSfLinks.$inferSelect> = []
+  let ai: Array<typeof ceSfAi.$inferSelect> = []
   try {
     rows = await d.select().from(ceSfAccounts).where(sql`jsonb_array_length(${ceSfAccounts.members}) > 0`)
     links = await d.select().from(ceSfLinks)
+    ai = await d.select().from(ceSfAi).where(and(sql`${ceSfAi.sfdcId} IS NOT NULL`, eq(ceSfAi.rejected, false)))
   } catch {
     // Not migrated yet, or nothing loaded.
   }
@@ -98,9 +105,9 @@ async function index(d: Database): Promise<Index> {
     byId.set(a.sfdcId, a)
     for (const m of a.members) (byMember.get(m) ?? byMember.set(m, []).get(m)!).push(a)
   }
-  const missing = [...new Set(links.map((l) => l.sfdcId))].filter((id) => !byId.has(id))
-  if (missing.length) for (const r of await d.select().from(ceSfAccounts).where(inArray(ceSfAccounts.sfdcId, missing))) byId.set(r.sfdcId, toAccount(r))
-  cache = { at: Date.now(), byMember, byId, links: new Map(links.map((l) => [l.clientId, l])) }
+  const missing = [...new Set([...links.map((l) => l.sfdcId), ...ai.map((a) => a.sfdcId!)])].filter((id) => !byId.has(id))
+  for (let i = 0; i < missing.length; i += 1000) for (const r of await d.select().from(ceSfAccounts).where(inArray(ceSfAccounts.sfdcId, missing.slice(i, i + 1000)))) byId.set(r.sfdcId, toAccount(r))
+  cache = { at: Date.now(), byMember, byId, links: new Map(links.map((l) => [l.clientId, l])), ai: new Map(ai.map((a) => [a.clientId, a])) }
   return cache
 }
 
@@ -127,12 +134,21 @@ function matchOf(ix: Index, clientId: string, members: string[]): Omit<SfMatch, 
       account,
       how: 'edited',
       link: { by: link.byName || link.by || 'someone', at: link.at.toISOString(), autoSfdcId: link.autoSfdcId },
+      ai: null,
       others: autos.filter((a) => a.sfdcId !== link.sfdcId),
       real: account?.source === 'production',
     }
   }
-  const account = autos[0] ?? null
-  return { account, how: account ? 'auto' : 'none', link: null, others: autos.slice(1), real: account?.source === 'production' }
+  if (autos[0]) return { account: autos[0], how: 'auto', link: null, ai: null, others: autos.slice(1), real: autos[0].source === 'production' }
+  // The model's best guess: high or medium counts, low is only shown.
+  const g = ix.ai.get(clientId)
+  const guess = g?.sfdcId ? (ix.byId.get(g.sfdcId) ?? null) : null
+  if (g && guess) {
+    const info = { confidence: g.confidence ?? 'low', why: g.why, at: g.at.toISOString(), possible: null }
+    if (g.confidence === 'high' || g.confidence === 'medium') return { account: guess, how: 'ai', link: null, ai: info, others: [], real: guess.source === 'production' }
+    return { account: null, how: 'none', link: null, ai: { ...info, possible: guess }, others: [], real: false }
+  }
+  return { account: null, how: 'none', link: null, ai: null, others: [], real: false }
 }
 
 /** Every client's Salesforce account, and how many clients share each. */
@@ -153,13 +169,13 @@ export async function sfMatches(d: Database, clients: Array<{ id: string; member
 export async function sfMatchFor(d: Database, clientId: string, member: string | null): Promise<SfMatch> {
   const all = await allClients(d)
   const matches = await sfMatches(d, all)
-  if (!member) return matches.get(clientId) ?? { account: null, how: 'none', link: null, others: [], shared: 0, real: false }
+  if (!member) return matches.get(clientId) ?? { account: null, how: 'none', link: null, ai: null, others: [], shared: 0, real: false }
   // A holding company's account plan: its own link or match, else its client's.
   const ix = await index(d)
   const own = matchOf(ix, clientId, [member])
   if (own.account) return { ...own, shared: all.filter((c) => matches.get(c.id)?.account?.sfdcId === own.account!.sfdcId).length }
   const parent = all.find((c) => c.members.includes(member))
-  return (parent && matches.get(parent.id)) || { account: null, how: 'none', link: null, others: [], shared: 0, real: false }
+  return (parent && matches.get(parent.id)) || { account: null, how: 'none', link: null, ai: null, others: [], shared: 0, real: false }
 }
 
 async function allClients(d: Database) {

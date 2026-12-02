@@ -2930,6 +2930,8 @@ button.ce-badge { cursor: pointer; }
 .ce-sf-id-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ce-sf-id { font-size: 12px; background: var(--surface-2, var(--surface)); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; }
 .ce-sf-name { font-weight: 600; }
+.ce-sf-guess { background: var(--violet-bg); color: var(--violet); cursor: help; }
+.ce-sf-guess-medium { background: var(--amber-bg); color: var(--amber); }
 .ce-sf-shared { border: 0; cursor: pointer; font-size: 11.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--amber-bg); color: var(--amber); }
 .ce-sf-edit { position: relative; margin-top: 4px; }
 .ce-sf-edit input { width: 100%; min-width: 220px; padding: 4px 8px; }

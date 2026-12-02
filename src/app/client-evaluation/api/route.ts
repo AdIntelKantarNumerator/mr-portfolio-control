@@ -24,6 +24,7 @@
  *   GET  ?op=sf-search&q / ?op=sf-clients&id               Salesforce accounts by name or id; the clients sharing one
  *   POST { op: 'sf-link', client, sfdcId } / sf-unlink     set a client's Salesforce account by hand (verified) / revert
  *   POST { op: 'sf-refresh' }                              reload the Salesforce snapshot (also nightly, sf-refresh.ts)
+ *   POST { op: 'sf-ai-run' } / { op: 'sf-ai-reject', client }  the model's best-guess matches: run them / reject one
  *   POST { op: 'plan-edit', client, kind, target, value }   an edit to a Migration Plan in review
  *   POST { op: 'plan-revert', client, kind, target }        back to the recommendation
  *   POST { op: 'plan-review', client, section }             "Reviewed & Approved" (setup | preconfig)
@@ -57,7 +58,8 @@ import { SET_TYPE, type SetKey } from '@/lib/client-eval/migration/catalog'
 import { runSetupStep, SETUP_STEPS } from '@/lib/client-eval/migration/setup-steps'
 import { clientsOfSf, linkSf, searchSf, sfForMembers, sfMatchFor, unlinkSf } from '@/lib/client-eval/salesforce'
 import { clientsCsv, migrationsCsv } from '@/lib/client-eval/sf-exports'
-import { sfSource, startSfRefresh } from '@/lib/client-eval/sf-refresh'
+import { sfAiSource, sfSource, startSfAiMatch, startSfRefresh } from '@/lib/client-eval/sf-refresh'
+import { rejectSfAi } from '@/lib/client-eval/sf-ai-match'
 import { accountOfPlan } from '@/lib/client-eval/migration/mode'
 import { isPlatform, parseMember } from '@/lib/client-eval/types'
 
@@ -88,7 +90,7 @@ export async function GET(req: Request) {
   try {
     if (op === 'sources') {
       const s = await sources(db)
-      return NextResponse.json({ sources: s.map((x) => ({ ...x, refreshable: canRefreshHere(x.platform) })), salesforce: await sfSource(db) })
+      return NextResponse.json({ sources: s.map((x) => ({ ...x, refreshable: canRefreshHere(x.platform) })), salesforce: await sfSource(db), salesforceAi: await sfAiSource(db) })
     }
     if (op === 'clients') {
       const platform = u.get('platform') ?? 'all'
@@ -104,7 +106,7 @@ export async function GET(req: Request) {
         // Canada is left out unless asked for (Scott, 24 November 2026: "Exclude Canada", on by default).
         canada: u.get('canada') === '1',
         // Salesforce: clients with an account, or without (Scott, 2 December 2026).
-        sf: u.get('sf') === 'matched' || u.get('sf') === 'unmatched' ? (u.get('sf') as 'matched' | 'unmatched') : undefined,
+        sf: u.get('sf') === 'matched' || u.get('sf') === 'unmatched' || u.get('sf') === 'ai' ? (u.get('sf') as 'matched' | 'unmatched' | 'ai') : undefined,
       } as const
       // Salesforce Exports: the client list as filtered, every account under each client (CSV).
       if (u.get('export') === 'csv') {
@@ -248,6 +250,7 @@ export async function POST(req: Request) {
     section?: unknown
     step?: unknown
     sfdcId?: unknown
+    limit?: unknown
   }
   const by = who.email || who.name || null
   const byName = who.name || who.email || null
@@ -276,6 +279,18 @@ export async function POST(req: Request) {
       if (!who.isAdmin) return bad('Only Portfolio admins can refresh the plans.', 403)
       const client = typeof body.client === 'string' && body.client ? body.client.slice(0, 300) : undefined
       return NextResponse.json({ ok: true, queued: await refreshPlans(by, client) })
+    }
+    if (body.op === 'sf-ai-run') {
+      // A trial run on the first N clients (admins).
+      const limit = who.isAdmin && Number.isInteger(body.limit) && (body.limit as number) > 0 ? (body.limit as number) : undefined
+      const r = await startSfAiMatch(db, byName || by, { limit })
+      return 'error' in r ? bad(r.error, 409) : NextResponse.json({ ok: true })
+    }
+    if (body.op === 'sf-ai-reject') {
+      const client = clientOf()
+      if (!client) return bad('Unknown client.')
+      await rejectSfAi(db, client, byName || by)
+      return NextResponse.json({ ok: true })
     }
     if (body.op === 'sf-refresh') {
       const r = await startSfRefresh(db, byName || by)

@@ -17,6 +17,7 @@ import { ceAccounts, ceMigrationList, ceSfAccounts, ceSources } from '@/db/schem
 import { live360Configured, q360 } from '@/lib/import360/source'
 import { clearSfCache } from './salesforce'
 import { accountRow, ACCOUNT_SELECT, sfConfigFromEnv, soql, type SfConfig } from './sf-api'
+import { runSfAiMatch, SF_AI_SOURCE } from './sf-ai-match'
 
 export const SF_SOURCE = 'salesforce'
 
@@ -117,6 +118,9 @@ export async function startSfRefresh(d: Database, by: string | null): Promise<{ 
       })
       await d.update(ceSources).set({ status: 'ready', step: null, loadedAt: new Date(), counts }).where(eq(ceSources.platform, SF_SOURCE))
       console.log(`[salesforce] refreshed by ${by ?? 'someone'}: ${counts.accounts} accounts, ${counts.matched} matched`)
+      // Then the model's best guesses for the clients still unmatched (only those whose inputs changed are asked again).
+      const r = await startSfAiMatch(d, by)
+      if ('error' in r) console.error('[salesforce] AI matching not started:', r.error)
     } catch (err) {
       console.error('[salesforce] refresh failed', err)
       const e = ((err as { cause?: Error })?.cause ?? err) as Error
@@ -127,6 +131,28 @@ export async function startSfRefresh(d: Database, by: string | null): Promise<{ 
         .catch(() => {})
     }
   })()
+  return { ok: true }
+}
+
+/** The model's best-guess matches (sf-ai-match.ts): status, and starting a run in the background. */
+export async function sfAiSource(d: Database): Promise<SfSourceInfo> {
+  const [r] = await d.select().from(ceSources).where(eq(ceSources.platform, SF_AI_SOURCE)).limit(1)
+  const stale = r?.status === 'running' && r.startedAt && Date.now() - r.startedAt.getTime() > 3 * 3_600_000
+  return {
+    status: stale ? 'failed' : (r?.status ?? 'empty'),
+    step: r?.step ?? null,
+    loadedAt: r?.loadedAt?.toISOString() ?? null,
+    loadedBy: r?.loadedBy ?? null,
+    error: stale ? 'The run stopped without finishing.' : (r?.error ?? null),
+    counts: (r?.counts as Record<string, number> | null) ?? null,
+    refreshable: true,
+  }
+}
+
+export async function startSfAiMatch(d: Database, by: string | null, opts: { limit?: number } = {}): Promise<{ ok: true } | { error: string }> {
+  const s = await sfAiSource(d)
+  if (s.status === 'running') return { error: 'AI matching is already running.' }
+  void runSfAiMatch(d, by, opts).catch((err) => console.error('[salesforce] AI matching failed', err))
   return { ok: true }
 }
 
