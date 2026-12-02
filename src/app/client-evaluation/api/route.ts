@@ -19,6 +19,10 @@
  *   POST { op: 'split', member }              make an account its own client
  *   POST { op: 'move', member, withMember }   move one account to another client
  *   POST { op: 'group', clients, under }      put every account of these clients under another client
+ *   GET  ?op=clients&export=csv&…                         Salesforce Export: the filtered clients and their accounts
+ *   GET  ?op=sf-migrations&from&to                        Salesforce Export: approved migrations (CSV)
+ *   GET  ?op=sf-search&q / ?op=sf-clients&id               Salesforce accounts by name or id; the clients sharing one
+ *   POST { op: 'sf-link', client, sfdcId } / sf-unlink     set a client's Salesforce account by hand (verified) / revert
  *   POST { op: 'plan-edit', client, kind, target, value }   an edit to a Migration Plan in review
  *   POST { op: 'plan-revert', client, kind, target }        back to the recommendation
  *   POST { op: 'plan-review', client, section }             "Reviewed & Approved" (setup | preconfig)
@@ -50,9 +54,19 @@ import { addReview, cleanEdit, EDIT_KINDS, readEdits, readReviews, revertEdit, s
 import { searchGpc } from '@/lib/client-eval/migration/gpc-search'
 import { SET_TYPE, type SetKey } from '@/lib/client-eval/migration/catalog'
 import { runSetupStep, SETUP_STEPS } from '@/lib/client-eval/migration/setup-steps'
-import { sfForMembers } from '@/lib/client-eval/salesforce'
+import { clientsOfSf, linkSf, searchSf, sfForMembers, sfMatchFor, unlinkSf } from '@/lib/client-eval/salesforce'
+import { clientsCsv, migrationsCsv } from '@/lib/client-eval/sf-exports'
 import { accountOfPlan } from '@/lib/client-eval/migration/mode'
 import { isPlatform, parseMember } from '@/lib/client-eval/types'
+
+const csvResponse = (body: string, name: string) =>
+  new Response(body, {
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="${name.replace(/[^A-Za-z0-9 ._-]+/g, '')}"`,
+      'cache-control': 'no-store',
+    },
+  })
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -81,12 +95,19 @@ export async function GET(req: Request) {
       const filter = {
         q,
         platform: platform === 'multi' || platform === 'all' || isPlatform(platform) ? platform : 'all',
-        sort: sort === 'name' || sort === 'users' || sort === 'logins' ? sort : 'reports',
+        sort: sort === 'name' || sort === 'users' || sort === 'logins' || sort === 'arr' ? sort : 'reports',
         active: u.get('active') === '1',
         internal: u.get('internal') === '1',
         // Canada is left out unless asked for (Scott, 24 November 2026: "Exclude Canada", on by default).
         canada: u.get('canada') === '1',
+        // Salesforce: clients with an account, or without (Scott, 2 December 2026).
+        sf: u.get('sf') === 'matched' || u.get('sf') === 'unmatched' ? (u.get('sf') as 'matched' | 'unmatched') : undefined,
       } as const
+      // Salesforce Exports: the client list as filtered, every account under each client (CSV).
+      if (u.get('export') === 'csv') {
+        const { csv } = await clientsCsv(db, filter)
+        return csvResponse(csv, `Client Evaluation - clients and accounts ${new Date().toISOString().slice(0, 10)}.csv`)
+      }
       // Select all: every client the search matches, ids and names only. Only for a search (Scott, 20 November 2026).
       if (u.get('ids') === '1') {
         if (!q.trim()) return bad('Search first: select all works on a searched list.')
@@ -139,10 +160,21 @@ export async function GET(req: Request) {
         stale: edited?.stale ?? [],
         reviews: await readReviews(db, client),
         salesforce: members ? await sfForMembers(db, members) : [],
+        sf: await sfMatchFor(db, client, one),
         me: who.name || who.email || null,
         admin: who.isAdmin,
         planner: who.isAdmin ? await plannerStats() : null,
       })
+    }
+    if (op === 'sf-search') return NextResponse.json({ accounts: await searchSf(db, u.get('q') ?? '') })
+    if (op === 'sf-clients') return NextResponse.json({ clients: await clientsOfSf(db, (u.get('id') ?? '').slice(0, 20)) })
+    if (op === 'sf-migrations') {
+      const day = /^\d{4}-\d{2}-\d{2}$/
+      const from = u.get('from') ?? ''
+      const to = u.get('to') ?? ''
+      if (!day.test(from) || !day.test(to) || from > to) return bad('Pick a date range.')
+      const { csv } = await migrationsCsv(db, from, to)
+      return csvResponse(csv, `Approved migrations ${from} to ${to}.csv`)
     }
     if (op === 'plan-doc') {
       const client = (u.get('client') ?? '').slice(0, 300)
@@ -212,6 +244,7 @@ export async function POST(req: Request) {
     value?: unknown
     section?: unknown
     step?: unknown
+    sfdcId?: unknown
   }
   const by = who.email || who.name || null
   const byName = who.name || who.email || null
@@ -255,10 +288,31 @@ export async function POST(req: Request) {
       else await saveEdit(db, client, kind, target, cleanEdit(kind, body.value), by, byName)
       return NextResponse.json({ ok: true })
     }
+    if (body.op === 'sf-link' || body.op === 'sf-unlink') {
+      const client = clientOf()
+      const one = accountOfPlan(client)
+      const members = one ? [one] : await clientMembers(db, client)
+      if (!client || !members) return bad('That client is not in the list. It may have changed with a refresh.', 404)
+      if (body.op === 'sf-unlink') {
+        await unlinkSf(db, client)
+        return NextResponse.json({ ok: true })
+      }
+      const id = typeof body.sfdcId === 'string' ? body.sfdcId.trim().slice(0, 20) : ''
+      if (!id) return bad('Type a Salesforce account id.')
+      try {
+        return NextResponse.json({ ok: true, account: await linkSf(db, client, members, id, by, byName) })
+      } catch (e) {
+        // Not a (production) Salesforce account: the user's to fix, not a server failure.
+        return bad((e as Error).message, 400)
+      }
+    }
     if (body.op === 'plan-review') {
       const client = clientOf()
       const section = body.section === 'setup' || body.section === 'preconfig' ? (body.section as Section) : null
       if (!client || !section) return bad('Unknown review.')
+      // A migration goes ahead only for a client matched to a real Salesforce account (Scott, 2 December 2026).
+      const sf = await sfMatchFor(db, client, accountOfPlan(client))
+      if (!sf.real) return bad(sf.account ? `${sf.account.name} is not a production Salesforce account.` : 'Match this client to its Salesforce account first.', 409)
       await addReview(db, client, section, 'approved', by, byName)
       return NextResponse.json({ ok: true, steps: section === 'setup' ? SETUP_STEPS : [] })
     }

@@ -52,8 +52,11 @@ export type PlanProgress = (step: string) => Promise<void> | void
 const RECENT_MONTHS = 12
 /** A Classic account list's advertisers shown in its workspace; the rest are counted. */
 const CLASSIC_LIST_ITEMS = 200
-/** At most this many reports' specs are read to phase them. */
-const REPORT_SPECS_MAX = 2000
+/**
+ * At most this many reports' specs are read to phase them: in effect all (Scott, 2 December 2026: phase every report
+ * for the largest agencies too; the largest, Horizon Media, has about 2,640). 360 is read 400 specs at a time.
+ */
+const REPORT_SPECS_MAX = 20_000
 /** Users are proposed when they logged in within 6 months (Scott, 1 December 2026; 12 before). Accounts stay 12. */
 const USER_MONTHS = 6
 const MAX_ITEMS = 200

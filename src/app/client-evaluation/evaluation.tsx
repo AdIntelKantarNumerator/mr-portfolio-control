@@ -16,7 +16,7 @@ import { ACCOUNT_TYPE_LABEL, COUNTRIES, ENTITY_TYPE, MEDIA, mediaGroupOf, PACKAG
 import { CLIENT_TARGET, itemKey, type AccountsEdit, type AddedItem, type EditKind, type EditMark, type PlanEdit, type WorkspaceEdit } from '@/lib/client-eval/migration/edits'
 import type { GpcHit } from '@/lib/client-eval/migration/gpc-search'
 import { impactLists } from '@/lib/client-eval/migration/impact'
-import type { SfAccount } from '@/lib/client-eval/salesforce'
+import type { SfAccount, SfMatch } from '@/lib/client-eval/salesforce'
 import { accountPlanId } from '@/lib/client-eval/migration/mode'
 import type { MigrationPlan, PlanAccount, PlanSavedView, PlanUser, PlanWorkspace } from '@/lib/client-eval/migration/types'
 import { migratesAsAlert, TIER_LABEL, TIER_SHORT, type SearchAlert, type Tier } from '@/lib/client-eval/tier-labels'
@@ -242,6 +242,8 @@ type Popup =
   | { kind: 'ratings' }
   | { kind: 'inactive' }
   | { kind: 'plan'; subject: PlanSubject }
+  | { kind: 'sf-shared'; sfdcId: string; name: string }
+  | { kind: 'sf-exports' }
 
 export function ClientEvaluation({ contact }: { contact: string }) {
   const [q, setQ] = useState('')
@@ -251,6 +253,8 @@ export function ClientEvaluation({ contact }: { contact: string }) {
   const [internal, setInternal] = useState(false)
   // Canada is left out of the analysis unless asked for (Scott, 24 November 2026).
   const [noCanada, setNoCanada] = useState(true)
+  // Salesforce: with or without a matched account (Scott, 2 December 2026).
+  const [sfFilter, setSfFilter] = useState('all')
   const [rows, setRows] = useState<ClientRow[]>([])
   const [total, setTotal] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -270,7 +274,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
   const push = (p: Popup) => setStack((s) => [...s, p])
   const pop = () => setStack((s) => s.slice(0, -1))
 
-  const params = useMemo(() => ({ op: 'clients', q, platform, sort, active: active ? '1' : '0', internal: internal ? '1' : '0', canada: noCanada ? '0' : '1' }), [q, platform, sort, active, internal, noCanada])
+  const params = useMemo(() => ({ op: 'clients', q, platform, sort, active: active ? '1' : '0', internal: internal ? '1' : '0', canada: noCanada ? '0' : '1', sf: sfFilter }), [q, platform, sort, active, internal, noCanada, sfFilter])
   useEffect(() => {
     let live = true
     const t = setTimeout(async () => {
@@ -314,6 +318,12 @@ export function ClientEvaluation({ contact }: { contact: string }) {
     <div className="ce">
       <Sources contact={contact} onReady={reload} />
 
+      <div className="ce-topbar">
+        <button type="button" className="btn btn-primary ce-sm" onClick={() => push({ kind: 'sf-exports' })} title="CSV files to update Salesforce with: the client list and its accounts, and the migrations approved in a date range">
+          Salesforce Exports
+        </button>
+      </div>
+
       <div className="ce-controls">
         <input id="ce-q" className="ce-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search clients" aria-label="Search clients" />
         <select id="ce-platform" value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="Platform">
@@ -327,7 +337,13 @@ export function ClientEvaluation({ contact }: { contact: string }) {
           <option value="reports">Most 360 reports</option>
           <option value="users">Most users</option>
           <option value="logins">Most recent logins</option>
+          <option value="arr">Highest ARR</option>
           <option value="name">A–Z</option>
+        </select>
+        <select id="ce-sf" value={sfFilter} onChange={(e) => setSfFilter(e.target.value)} aria-label="Salesforce match">
+          <option value="all">Salesforce: all</option>
+          <option value="matched">Matched to Salesforce</option>
+          <option value="unmatched">No Salesforce match</option>
         </select>
         <label className="ce-tick">
           <input id="ce-active" type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active only
@@ -382,6 +398,10 @@ export function ClientEvaluation({ contact }: { contact: string }) {
             <tr>
               <th className="ce-pick" />
               <th>Client</th>
+              <th title="The client's Salesforce account: matched from its accounts, or set by hand">Salesforce</th>
+              <th className="ce-num" title="Salesforce: ARR this year">ARR</th>
+              <th title="Salesforce: line of business and segment">Line of business</th>
+              <th title="Salesforce: the account owner, client partners, CSMs and reps">Account team</th>
               <th>Platforms</th>
               <th className="ce-num" title="Distinct people across the platforms, by email. Active / all.">Users</th>
               <th className="ce-num" title="360: reports used in 2026. Magnifier: distinct reports set up across the client's Magnifier accounts.">Reports</th>
@@ -409,7 +429,6 @@ export function ClientEvaluation({ contact }: { contact: string }) {
                       {!c.active ? ' · inactive' : ''}
                       {c.internal ? ' · internal' : ''}
                     </div>
-                    <SfLine sf={c.salesforce} />
                     {c.holding ? (
                       <span className="ce-muted ce-sm" title="A holding company: each account has its own Migration Plan, under the client's accounts">
                         Plans per account
@@ -419,6 +438,17 @@ export function ClientEvaluation({ contact }: { contact: string }) {
                         Migration Plan
                       </button>
                     )}
+                  </td>
+                  <td className="ce-sf-col">
+                    <SfCell clientId={c.id} sf={c.salesforce} onChanged={reload} onShared={(a) => push({ kind: 'sf-shared', sfdcId: a.sfdcId, name: a.name })} />
+                  </td>
+                  <td className="ce-num">{c.salesforce.account?.arr ? <b>{money(c.salesforce.account.arr)}</b> : <span className="ce-muted">—</span>}</td>
+                  <td className="ce-sm">
+                    {c.salesforce.account?.lineOfBusiness ?? <span className="ce-muted">—</span>}
+                    {c.salesforce.account?.segment ? <div className="ce-muted">{c.salesforce.account.segment}</div> : null}
+                  </td>
+                  <td className="ce-sm">
+                    <SfTeam account={c.salesforce.account} max={3} />
                   </td>
                   <td>
                     <div className="ce-badges">
@@ -469,7 +499,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
                 </tr>,
                 isOpen ? (
                   <tr key={`${c.id}-m`} className="ce-members-row">
-                    <td colSpan={6}>
+                    <td colSpan={10}>
                       <div className="ce-members">
                         {c.members.map((m) => (
                           <div key={m.key} className="ce-member">
@@ -546,6 +576,8 @@ export function ClientEvaluation({ contact }: { contact: string }) {
       {top?.kind === 'mreports' ? <MagnifierReportsPopup k={top.accountKey} who={top.who} onClose={pop} /> : null}
       {top?.kind === 'reports' ? <ReportsPopup usrId={top.usrId} who={top.who} onClose={pop} onReport={(key) => push({ kind: 'report', key })} /> : null}
       {top?.kind === 'report' ? <ReportPopup k={top.key} onClose={pop} /> : null}
+      {top?.kind === 'sf-shared' ? <SfSharedPopup sfdcId={top.sfdcId} name={top.name} onClose={pop} /> : null}
+      {top?.kind === 'sf-exports' ? <SfExportsPopup params={params} total={total} onClose={pop} /> : null}
       {top?.kind === 'merge' ? (
         <ClientPickPopup
           title={`Merge ${top.client.name} with…`}
@@ -934,6 +966,8 @@ interface PlanResponse {
   stale: Array<{ kind: EditKind; target: string; label: string; by: string }>
   reviews: ReviewView[]
   salesforce: SfAccount[]
+  /** The client's Salesforce account: approving needs a real one (Scott, 2 December 2026). */
+  sf: SfMatch
   me: string | null
 }
 
@@ -1042,7 +1076,7 @@ function ListTile({ plan }: { plan: MigrationPlan }) {
   )
 }
 
-function PlanBody({ plan, tab, ctx, salesforce }: { plan: MigrationPlan; tab: PlanTab; ctx: EditCtx; salesforce: SfAccount[] }) {
+function PlanBody({ plan, tab, ctx, salesforce, sf }: { plan: MigrationPlan; tab: PlanTab; ctx: EditCtx; salesforce: SfAccount[]; sf: SfMatch | null }) {
   const accountName = new Map(plan.accounts.map((a) => [a.key, a.name]))
   const userName = new Map(plan.users.map((u) => [u.key, u.name]))
   const created = plan.users.filter((u) => u.create.value)
@@ -1094,7 +1128,7 @@ function PlanBody({ plan, tab, ctx, salesforce }: { plan: MigrationPlan; tab: Pl
             <li key={i}>{s}</li>
           ))}
         </ul>
-        <SalesforceTile list={salesforce} />
+        <SalesforceTile list={salesforce} sf={sf} />
         <ListTile plan={plan} />
         {plan.review.issues.length ? (
           <div className="ce-box ce-box-amber">
@@ -1150,6 +1184,7 @@ function PlanBody({ plan, tab, ctx, salesforce }: { plan: MigrationPlan; tab: Pl
             <div key={a.key} className="ce-acct">
               <div className="ce-acct-head" title={a.why}>
                 <NameField ctx={ctx} target={a.key} name={a.name} built={a.renamedFrom ?? a.name} what="account name" />
+                <ContractEnd a={a} salesforce={salesforce} sf={sf} />
                 <span className="ce-badge ce-360" title={a.type.why}>
                   {ACCOUNT_TYPE_LABEL[a.type.value]}
                 </span>
@@ -2117,7 +2152,8 @@ function SetupProgress({ clientId, steps, onClose }: { clientId: string; steps: 
 }
 
 /** The client's Salesforce accounts, on the plan's Summary. */
-function SalesforceTile({ list }: { list: SfAccount[] }) {
+function SalesforceTile({ list: matched, sf }: { list: SfAccount[]; sf: SfMatch | null }) {
+  const list = sf?.account && !matched.some((a) => a.sfdcId === sf.account!.sfdcId) ? [sf.account, ...matched] : matched
   if (!list.length) return null
   return (
     <div className="ce-tile">
@@ -2128,8 +2164,8 @@ function SalesforceTile({ list }: { list: SfAccount[] }) {
         <thead>
           <tr>
             <th>Account</th>
-            <th>Commercial owner</th>
-            <th>CSM</th>
+            <th>Account team</th>
+            <th>Contract end</th>
             <th>Segment</th>
             <th>Line of business</th>
             <th className="ce-num">ARR</th>
@@ -2140,10 +2176,16 @@ function SalesforceTile({ list }: { list: SfAccount[] }) {
             <tr key={a.sfdcId} title={a.how ? `Matched: ${a.how}` : undefined}>
               <td>
                 <b>{a.name}</b>
-                {a.tier ? <span className="ce-muted ce-sm"> · {a.tier}</span> : null}
+                {sf?.account?.sfdcId === a.sfdcId ? <span className="ce-badge ce-360"> client&apos;s</span> : null}
+                <div>
+                  <code className="ce-sm">{a.sfdcId}</code>
+                  {a.tier ? <span className="ce-muted ce-sm"> · {a.tier}</span> : null}
+                </div>
               </td>
-              <td>{a.owner ?? '—'}</td>
-              <td>{a.csm ?? '—'}</td>
+              <td className="ce-sm">
+                <SfTeam account={a} />
+              </td>
+              <td>{a.contractEnd ?? '—'}</td>
               <td>{a.segment ?? '—'}</td>
               <td>{a.lineOfBusiness ?? '—'}</td>
               <td className="ce-num">{a.arr ? money(a.arr) : '—'}</td>
@@ -2290,6 +2332,21 @@ function MigrationPlanPopup({ subject: client, onClose, onRenamed }: { subject: 
     revert: (kind, target) => edit('plan-revert', kind, target),
   }
   const reviewOf = (sec: Section) => view?.reviews?.find((r) => r.section === sec) ?? null
+  const [sfShared, setSfShared] = useState<{ sfdcId: string; name: string } | null>(null)
+  async function reloadView() {
+    try {
+      setView(await get<PlanResponse>({ op: 'plan', client: client.id }))
+      onRenamed?.()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  // Approving needs a real Salesforce account (Scott, 2 December 2026).
+  const sfBlock = !view?.sf?.account
+    ? 'Approval is blocked: this client is not matched to a Salesforce account yet. Set its Salesforce account above.'
+    : !view.sf.real
+      ? `Approval is blocked: ${view.sf.account.name} is not a production Salesforce account. Set the real Salesforce account above.`
+      : null
   async function approve(sec: Section) {
     setApproving(null)
     try {
@@ -2335,6 +2392,12 @@ function MigrationPlanPopup({ subject: client, onClose, onRenamed }: { subject: 
             </button>
           ) : null}
         </div>
+        {view?.sf ? (
+          <div className="ce-sf-bar">
+            <span className="ce-sf-tag">Salesforce</span>
+            <SfCell clientId={client.id} sf={view.sf} onChanged={() => void reloadView()} onShared={(a) => setSfShared({ sfdcId: a.sfdcId, name: a.name })} wide />
+          </div>
+        ) : null}
         {view?.admin && view.planner ? (
           <div className="ce-planner ce-sm ce-muted">
             Planner {view.planner.running ? 'running' : 'stopped'}: {n(view.planner.ready)} of {n(view.planner.total)} plans built ({n(view.planner.full)} full) · {n(view.planner.queued)} queued
@@ -2372,9 +2435,11 @@ function MigrationPlanPopup({ subject: client, onClose, onRenamed }: { subject: 
                           ✓ {rv.status === 'built' ? 'Built (simulated)' : 'Approved'} by {rv.by}
                         </span>
                       ) : null}
-                      <button type="button" className="btn btn-primary ce-sm" onClick={() => setApproving(sec)} title={`Confirm the ${SECTION_LABEL[sec]} is reviewed and ready to build`}>
-                        Reviewed &amp; Approved
-                      </button>
+                      <span title={sfBlock ?? `Confirm the ${SECTION_LABEL[sec]} is reviewed and ready to build`}>
+                        <button type="button" className="btn btn-primary ce-sm" disabled={!!sfBlock} onClick={() => setApproving(sec)} aria-label={sfBlock ? `Reviewed and Approved: ${sfBlock}` : undefined}>
+                          {sfBlock ? '🔒 ' : ''}Reviewed &amp; Approved
+                        </button>
+                      </span>
                     </div>
                     <div className="ce-seg" role="tablist" aria-label={SECTION_LABEL[sec]}>
                       {tabs.map((t) => (
@@ -2393,10 +2458,11 @@ function MigrationPlanPopup({ subject: client, onClose, onRenamed }: { subject: 
               })}
             </div>
             <div className="ce-scroll ce-plan-body">
-              <PlanBody plan={plan} tab={tab} ctx={ctx} salesforce={view?.salesforce ?? []} />
+              <PlanBody plan={plan} tab={tab} ctx={ctx} salesforce={view?.salesforce ?? []} sf={view?.sf ?? null} />
             </div>
           </>
         )}
+        {sfShared ? <SfSharedPopup sfdcId={sfShared.sfdcId} name={sfShared.name} onClose={() => setSfShared(null)} /> : null}
         {approving ? <ApproveConfirm section={approving} client={client.name} me={view?.me ?? null} onYes={() => void approve(approving)} onClose={() => setApproving(null)} /> : null}
         {after?.kind === 'soon' ? (
           <ComingSoonPopup
@@ -3409,22 +3475,243 @@ function ClientPickPopup({ title, note, exclude, onPick, onClose }: { title: str
 /** Money in short: $1.2M, $450K. */
 const money = (x: number) => (x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : x >= 1e3 ? `$${Math.round(x / 1e3)}K` : x ? `$${n(Math.round(x))}` : '—')
 
-/** A client's Salesforce accounts, in a line: owner, segment, line of business, ARR. */
-function SfLine({ sf }: { sf: ClientRow['salesforce'] }) {
-  if (!sf) return null
-  const tip = [`Salesforce (${sf.source}): ${n(sf.accounts)} account${sf.accounts === 1 ? '' : 's'}`, `Owner: ${sf.owners.join(', ') || '—'}`, `Segment: ${sf.segments.join(', ') || '—'}`, `Line of business: ${sf.lines.join(', ') || '—'}`].join('\n')
+/** The account team from Salesforce: the owner first, then client partners, CSMs and reps. */
+function SfTeam({ account, max }: { account: SfAccount | null; max?: number }) {
+  if (!account?.reps.length) return <span className="ce-muted">—</span>
+  const shown = max ? account.reps.slice(0, max) : account.reps
   return (
-    <div className="ce-sf ce-sm" title={tip}>
-      <span className="ce-sf-tag">SF{sf.source === 'sandbox' ? ' sandbox' : ''}</span>
-      {sf.owners.length ? (
-        <span>
-          👤 {sf.owners.slice(0, 2).join(', ')}
-          {sf.owners.length > 2 ? ` +${sf.owners.length - 2}` : ''}
-        </span>
-      ) : null}
-      {sf.segments.length ? <span>{sf.segments[0]}</span> : null}
-      {sf.lines.length ? <span>{sf.lines[0]}</span> : null}
-      {sf.arr ? <b>{money(sf.arr)} ARR</b> : null}
+    <div className="ce-sf-team" title={account.reps.map((r) => `${r.role}: ${r.name}`).join('\n')}>
+      {shown.map((r) => (
+        <div key={`${r.role}:${r.name}`}>
+          <span className="ce-muted">{r.role}</span> {r.name}
+        </div>
+      ))}
+      {max && account.reps.length > max ? <div className="ce-muted">+{account.reps.length - max} more</div> : null}
     </div>
+  )
+}
+
+/**
+ * A client's Salesforce account (Scott, 2 December 2026): its id and name, set by hand when the match is wrong
+ * (verified as a real Salesforce account on save; who set it, and a revert), and a mark when other clients have the
+ * same account.
+ */
+function SfCell({ clientId, sf, onChanged, onShared, wide }: { clientId: string; sf: SfMatch; onChanged: () => void; onShared: (a: SfAccount) => void; wide?: boolean }) {
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState('')
+  const [hits, setHits] = useState<SfAccount[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const a = sf.account
+  useEffect(() => {
+    if (!editing || text.trim().length < 2) return
+    let live = true
+    const t = setTimeout(async () => {
+      try {
+        const r = await get<{ accounts: SfAccount[] }>({ op: 'sf-search', q: text.trim() })
+        if (live) setHits(r.accounts)
+      } catch {
+        if (live) setHits([])
+      }
+    }, 250)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [editing, text])
+  async function save(id: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      await post({ op: 'sf-link', client: clientId, sfdcId: id })
+      setEditing(false)
+      setText('')
+      setHits([])
+      onChanged()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function revert() {
+    setBusy(true)
+    setError(null)
+    try {
+      await post({ op: 'sf-unlink', client: clientId })
+      onChanged()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className={`ce-sf-cell${wide ? ' ce-sf-wide' : ''}`}>
+      <div className="ce-sf-id-line">
+        {a ? (
+          <>
+            <code className="ce-sf-id" title={`Salesforce account id${a.how && sf.how === 'auto' ? `\nMatched: ${a.how}` : ''}`}>
+              {a.sfdcId}
+            </code>
+            {sf.shared ? (
+              <button type="button" className="ce-sf-shared" onClick={() => onShared(a)} title={`${n(sf.shared)} other client${sf.shared === 1 ? ' has' : 's have'} this Salesforce account: see which`} aria-label={`${n(sf.shared + 1)} clients share this Salesforce account`}>
+                ⧉ {n(sf.shared + 1)}
+              </button>
+            ) : null}
+            {!sf.real ? (
+              <span className="ce-badge ce-warn" title="Not a production Salesforce account">
+                sandbox
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <span className="ce-muted">No match</span>
+        )}
+        <button type="button" className="ce-icon-btn" disabled={busy} onClick={() => setEditing((x) => !x)} title="Set the Salesforce account by hand" aria-label="Edit the Salesforce account">
+          ✎
+        </button>
+      </div>
+      {a ? (
+        <div className="ce-sf-name">
+          {a.name}
+          {sf.others.length ? (
+            <span className="ce-muted" title={sf.others.map((o) => `${o.name} (${o.sfdcId})`).join('\n')}>
+              {' '}
+              +{n(sf.others.length)} more matched
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {sf.how === 'edited' && sf.link ? (
+        <div className="ce-edited ce-sm">
+          <span title={when(sf.link.at)}>✎ Set by {sf.link.by}</span>
+          <button type="button" className="ce-link" disabled={busy} onClick={() => void revert()} title="Back to the automatic match">
+            Revert
+          </button>
+        </div>
+      ) : null}
+      {editing ? (
+        <div className="ce-sf-edit">
+          <input
+            value={text}
+            autoFocus
+            maxLength={80}
+            placeholder="Salesforce account id, or search by name"
+            aria-label="Salesforce account id or name"
+            onChange={(e) => {
+              setText(e.target.value)
+              if (e.target.value.trim().length < 2) setHits([])
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && /^001[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/.test(text.trim())) void save(text.trim())
+              if (e.key === 'Escape') setEditing(false)
+            }}
+          />
+          {hits.length ? (
+            <ul className="ce-sf-hits">
+              {hits.map((h) => (
+                <li key={h.sfdcId}>
+                  <button type="button" disabled={busy} onClick={() => void save(h.sfdcId)}>
+                    <b>{h.name}</b> <code>{h.sfdcId}</code>{' '}
+                    <span className="ce-muted">{[h.type, h.lineOfBusiness, h.arr ? `${money(h.arr)} ARR` : null].filter(Boolean).join(' · ')}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : text.trim().length >= 2 ? (
+            <div className="ce-muted ce-sm">Type a name to search, or a full account id and press Enter.</div>
+          ) : null}
+        </div>
+      ) : null}
+      {error ? <div className="ce-bad ce-sm">{error}</div> : null}
+    </div>
+  )
+}
+
+/** The clients that have this Salesforce account. */
+function SfSharedPopup({ sfdcId, name, onClose }: { sfdcId: string; name: string; onClose: () => void }) {
+  const [list, setList] = useState<Array<{ id: string; name: string; how: SfMatch['how'] }> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    get<{ clients: Array<{ id: string; name: string; how: SfMatch['how'] }> }>({ op: 'sf-clients', id: sfdcId })
+      .then((r) => setList(r.clients))
+      .catch((e: Error) => setError(e.message))
+  }, [sfdcId])
+  return (
+    <Modal title={`Clients with ${name}`} onClose={onClose}>
+      <div className="ce-pop">
+        <p className="ce-muted ce-sm">
+          Salesforce account <code>{sfdcId}</code>. More than one client has it: group them under one client, or set the right account on the others.
+        </p>
+        {error ? <p className="mr-said mr-bad">{error}</p> : null}
+        {!list ? (
+          <p className="ce-muted">Loading…</p>
+        ) : (
+          <ul className="ce-tile-list">
+            {list.map((c) => (
+              <li key={c.id}>
+                <b>{c.name}</b> <span className="ce-muted ce-sm">{c.how === 'edited' ? 'set by hand' : 'matched'}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+/** CSV files used to update Salesforce, instead of the tool writing to it (Scott, 2 December 2026). */
+function SfExportsPopup({ params, total, onClose }: { params: Record<string, string>; total: number; onClose: () => void }) {
+  const today = new Date().toISOString().slice(0, 10)
+  const [from, setFrom] = useState(() => new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10))
+  const [to, setTo] = useState(today)
+  const listHref = `${API}?${new URLSearchParams({ ...params, export: 'csv' })}`
+  const migHref = `${API}?${new URLSearchParams({ op: 'sf-migrations', from, to })}`
+  const okRange = !!from && !!to && from <= to
+  return (
+    <Modal title="Salesforce Exports" onClose={onClose}>
+      <div className="ce-pop ce-sf-exports">
+        <div className="ce-tile">
+          <h5>Clients and accounts</h5>
+          <p className="ce-muted ce-sm">
+            The client list as filtered now ({n(total)} client{total === 1 ? '' : 's'}), one row per account under each client, with each client&apos;s Salesforce account.
+          </p>
+          <a className="btn btn-primary ce-sm" href={listHref} download>
+            Download CSV
+          </a>
+        </div>
+        <div className="ce-tile">
+          <h5>Approved migrations</h5>
+          <p className="ce-muted ce-sm">Clients whose Client Setup was approved between these dates: their Salesforce account, the Insights Studio accounts created and their entitlements.</p>
+          <div className="ce-controls">
+            <label className="ce-tick">
+              From <input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+            </label>
+            <label className="ce-tick">
+              To <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+            </label>
+            <a className={`btn btn-primary ce-sm${okRange ? '' : ' ce-disabled'}`} href={okRange ? migHref : undefined} download aria-disabled={!okRange}>
+              Download CSV
+            </a>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/** An Insights Studio account's contract end, from its own Salesforce account, else the client's. */
+function ContractEnd({ a, salesforce, sf }: { a: PlanAccount; salesforce: SfAccount[]; sf: SfMatch | null }) {
+  const [now] = useState(() => Date.now())
+  const keys = new Set(a.from.map((f) => f.key))
+  const own = salesforce.filter((s) => s.contractEnd && s.members.some((m) => keys.has(m))).sort((x, y) => (y.arr ?? 0) - (x.arr ?? 0))[0]
+  const src = own ?? (sf?.account?.contractEnd ? sf.account : null)
+  if (!src?.contractEnd) return <span className="ce-pill ce-muted" title="No contract end date in Salesforce">Contract end —</span>
+  const soon = Date.parse(src.contractEnd) - now < 90 * 86_400_000
+  return (
+    <span className={`ce-pill${soon ? ' ce-pill-amber' : ''}`} title={`Salesforce Next Renewal Date of ${src.name} (${src.sfdcId})${soon ? '\nWithin 90 days' : ''}`}>
+      📅 Contract ends {src.contractEnd}
+    </span>
   )
 }

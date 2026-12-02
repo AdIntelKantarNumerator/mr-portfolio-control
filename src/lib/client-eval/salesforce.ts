@@ -1,87 +1,238 @@
 /**
- * The Salesforce accounts behind Client Evaluation's clients (Scott, 1 December 2026): commercial owner, CSM,
- * segment, line of business and ARR, from ce_sf_accounts (loaded from a laptop, scripts/load-salesforce.ts).
+ * Client Evaluation's clients aligned with Salesforce accounts (Scott, 1-2 December 2026).
+ *
+ * The snapshot (ce_sf_accounts) holds every Salesforce account, loaded read only from a laptop
+ * (scripts/load-salesforce.ts). A client's account is, in order:
+ *   1. the one set by hand (ce_sf_links), verified as a real Salesforce account when saved, with who and when;
+ *   2. its automatic match: the Salesforce accounts matched to its legacy accounts (Migration Account List, Magnifier
+ *      code, 360 license group), the largest ARR first.
+ * A migration can be approved only once the client has a production Salesforce account.
  *
  * Sandbox data is for local work only (Scott, 30 November 2026): the loader refuses to write it anywhere but the
- * embedded local database, and the source is shown beside the figures.
+ * embedded local database, and a sandbox account never counts as real.
  */
+import { and, eq, ilike, inArray, or, sql } from 'drizzle-orm'
 import type { Database } from '@/db/client'
-import { ceSfAccounts } from '@/db/schema'
+import { ceClients, ceSfAccounts, ceSfLinks } from '@/db/schema'
+import { accountRow, ACCOUNT_SELECT, looksLikeAccountId, sfConfigFromEnv, soql } from './sf-api'
+
+export interface SfRep {
+  role: string
+  name: string
+}
 
 export interface SfAccount {
   sfdcId: string
   name: string
   owner: string | null
   csm: string | null
+  reps: SfRep[]
   segment: string | null
   lineOfBusiness: string | null
   arr: number | null
   tier: string | null
+  type: string | null
+  /** When the current contract ends (Salesforce's Next Renewal Date). */
+  contractEnd: string | null
   how: string | null
   source: string
+  /** Client Evaluation accounts it is matched to automatically, "platform:id". */
+  members: string[]
 }
 
-/** One line for a client: its owners, segments and lines of business, and the ARR summed. */
-export interface SfSummary {
-  owners: string[]
-  segments: string[]
-  lines: string[]
-  arr: number
-  accounts: number
-  source: string
+/** A client's Salesforce account. */
+export interface SfMatch {
+  account: SfAccount | null
+  /** "edited": set by hand (link); "auto": matched; "none". */
+  how: 'edited' | 'auto' | 'none'
+  link: { by: string; at: string; autoSfdcId: string | null } | null
+  /** Other Salesforce accounts matched automatically besides the one shown. */
+  others: SfAccount[]
+  /** Other clients with the same Salesforce account. */
+  shared: number
+  /** A production Salesforce account: what approving a migration needs. */
+  real: boolean
 }
 
-let cache: { at: number; byMember: Map<string, SfAccount[]> } | null = null
+type Row = typeof ceSfAccounts.$inferSelect
+const toAccount = (r: Row): SfAccount => ({
+  sfdcId: r.sfdcId,
+  name: r.name,
+  owner: r.owner,
+  csm: r.csm,
+  reps: (r.reps ?? []) as SfRep[],
+  segment: r.segment,
+  lineOfBusiness: r.lineOfBusiness,
+  arr: r.arr,
+  tier: r.tier,
+  type: r.type,
+  contractEnd: r.contractEnd,
+  how: r.how,
+  source: r.source,
+  members: (r.members ?? []) as string[],
+})
 
-async function byMember(d: Database): Promise<Map<string, SfAccount[]>> {
-  if (cache && Date.now() - cache.at < 60_000) return cache.byMember
-  const out = new Map<string, SfAccount[]>()
-  let rows: Array<typeof ceSfAccounts.$inferSelect> = []
+interface Index {
+  at: number
+  byMember: Map<string, SfAccount[]>
+  byId: Map<string, SfAccount>
+  links: Map<string, typeof ceSfLinks.$inferSelect>
+}
+let cache: Index | null = null
+
+/** The matched accounts and the hand-set links, kept a minute. Unmatched accounts are read by id when needed. */
+async function index(d: Database): Promise<Index> {
+  if (cache && Date.now() - cache.at < 60_000) return cache
+  let rows: Row[] = []
+  let links: Array<typeof ceSfLinks.$inferSelect> = []
   try {
-    rows = await d.select().from(ceSfAccounts)
+    rows = await d.select().from(ceSfAccounts).where(sql`jsonb_array_length(${ceSfAccounts.members}) > 0`)
+    links = await d.select().from(ceSfLinks)
   } catch {
-    rows = []
+    // Not migrated yet, or nothing loaded.
   }
+  const byMember = new Map<string, SfAccount[]>()
+  const byId = new Map<string, SfAccount>()
   for (const r of rows) {
-    const a: SfAccount = { sfdcId: r.sfdcId, name: r.name, owner: r.owner, csm: r.csm, segment: r.segment, lineOfBusiness: r.lineOfBusiness, arr: r.arr, tier: r.tier, how: r.how, source: r.source }
-    for (const m of r.members as string[]) (out.get(m) ?? out.set(m, []).get(m)!).push(a)
+    const a = toAccount(r)
+    byId.set(a.sfdcId, a)
+    for (const m of a.members) (byMember.get(m) ?? byMember.set(m, []).get(m)!).push(a)
   }
-  cache = { at: Date.now(), byMember: out }
-  return out
-}
-
-/** The Salesforce accounts matched to any of these accounts ("platform:id"), largest ARR first. */
-export async function sfForMembers(d: Database, members: string[]): Promise<SfAccount[]> {
-  const map = await byMember(d)
-  const seen = new Map<string, SfAccount>()
-  for (const m of members) for (const a of map.get(m) ?? []) seen.set(a.sfdcId, a)
-  return [...seen.values()].sort((a, b) => (b.arr ?? 0) - (a.arr ?? 0) || a.name.localeCompare(b.name))
-}
-
-export function summarize(list: SfAccount[]): SfSummary | null {
-  if (!list.length) return null
-  const uniq = (xs: Array<string | null>) => [...new Set(xs.filter((x): x is string => !!x))]
-  return {
-    owners: uniq(list.map((a) => a.owner)),
-    segments: uniq(list.map((a) => a.segment)),
-    lines: uniq(list.map((a) => a.lineOfBusiness)),
-    arr: list.reduce((s, a) => s + (a.arr ?? 0), 0),
-    accounts: list.length,
-    source: list[0]!.source,
-  }
-}
-
-/** Every client's summary, for the list. */
-export async function sfSummaries(d: Database, clients: Array<{ id: string; members: string[] }>): Promise<Map<string, SfSummary>> {
-  const map = await byMember(d)
-  const out = new Map<string, SfSummary>()
-  for (const c of clients) {
-    const seen = new Map<string, SfAccount>()
-    for (const m of c.members) for (const a of map.get(m) ?? []) seen.set(a.sfdcId, a)
-    const s = summarize([...seen.values()])
-    if (s) out.set(c.id, s)
-  }
-  return out
+  const missing = [...new Set(links.map((l) => l.sfdcId))].filter((id) => !byId.has(id))
+  if (missing.length) for (const r of await d.select().from(ceSfAccounts).where(inArray(ceSfAccounts.sfdcId, missing))) byId.set(r.sfdcId, toAccount(r))
+  cache = { at: Date.now(), byMember, byId, links: new Map(links.map((l) => [l.clientId, l])) }
+  return cache
 }
 
 export const clearSfCache = () => (cache = null)
+
+const byArr = (a: SfAccount, b: SfAccount) => (b.arr ?? 0) - (a.arr ?? 0) || a.name.localeCompare(b.name)
+
+/** The Salesforce accounts matched automatically to any of these accounts ("platform:id"), largest ARR first. */
+export async function sfForMembers(d: Database, members: string[]): Promise<SfAccount[]> {
+  const ix = await index(d)
+  const seen = new Map<string, SfAccount>()
+  for (const m of members) for (const a of ix.byMember.get(m) ?? []) seen.set(a.sfdcId, a)
+  return [...seen.values()].sort(byArr)
+}
+
+function matchOf(ix: Index, clientId: string, members: string[]): Omit<SfMatch, 'shared'> {
+  const auto = new Map<string, SfAccount>()
+  for (const m of members) for (const a of ix.byMember.get(m) ?? []) auto.set(a.sfdcId, a)
+  const autos = [...auto.values()].sort(byArr)
+  const link = ix.links.get(clientId)
+  if (link) {
+    const account = ix.byId.get(link.sfdcId) ?? null
+    return {
+      account,
+      how: 'edited',
+      link: { by: link.byName || link.by || 'someone', at: link.at.toISOString(), autoSfdcId: link.autoSfdcId },
+      others: autos.filter((a) => a.sfdcId !== link.sfdcId),
+      real: account?.source === 'production',
+    }
+  }
+  const account = autos[0] ?? null
+  return { account, how: account ? 'auto' : 'none', link: null, others: autos.slice(1), real: account?.source === 'production' }
+}
+
+/** Every client's Salesforce account, and how many clients share each. */
+export async function sfMatches(d: Database, clients: Array<{ id: string; members: string[] }>): Promise<Map<string, SfMatch>> {
+  const ix = await index(d)
+  const out = new Map<string, SfMatch>()
+  const count = new Map<string, number>()
+  for (const c of clients) {
+    const m = matchOf(ix, c.id, c.members)
+    out.set(c.id, { ...m, shared: 0 })
+    if (m.account) count.set(m.account.sfdcId, (count.get(m.account.sfdcId) ?? 0) + 1)
+  }
+  for (const m of out.values()) if (m.account) m.shared = (count.get(m.account.sfdcId) ?? 1) - 1
+  return out
+}
+
+/** One client's (or a holding company account plan's) Salesforce account, with the share count across all clients. */
+export async function sfMatchFor(d: Database, clientId: string, member: string | null): Promise<SfMatch> {
+  const all = await allClients(d)
+  const matches = await sfMatches(d, all)
+  if (!member) return matches.get(clientId) ?? { account: null, how: 'none', link: null, others: [], shared: 0, real: false }
+  // A holding company's account plan: its own link or match, else its client's.
+  const ix = await index(d)
+  const own = matchOf(ix, clientId, [member])
+  if (own.account) return { ...own, shared: all.filter((c) => matches.get(c.id)?.account?.sfdcId === own.account!.sfdcId).length }
+  const parent = all.find((c) => c.members.includes(member))
+  return (parent && matches.get(parent.id)) || { account: null, how: 'none', link: null, others: [], shared: 0, real: false }
+}
+
+async function allClients(d: Database) {
+  return (await d.select({ id: ceClients.clientId, name: ceClients.name, members: ceClients.members }).from(ceClients)).map((c) => ({ id: c.id, name: c.name, members: c.members as string[] }))
+}
+
+/** The clients whose Salesforce account is this one. */
+export async function clientsOfSf(d: Database, sfdcId: string): Promise<Array<{ id: string; name: string; how: SfMatch['how'] }>> {
+  const all = await allClients(d)
+  const matches = await sfMatches(d, all)
+  return all
+    .filter((c) => matches.get(c.id)?.account?.sfdcId === sfdcId)
+    .map((c) => ({ id: c.id, name: c.name, how: matches.get(c.id)!.how }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/**
+ * A real Salesforce account by id (15 or 18 characters): live from Salesforce when this deployment has credentials
+ * (and kept in the snapshot), else from the snapshot. Null when there is no such account.
+ */
+export async function verifySf(d: Database, raw: string): Promise<SfAccount | null> {
+  const id = raw.trim()
+  if (!looksLikeAccountId(id)) return null
+  const cfg = sfConfigFromEnv()
+  if (cfg) {
+    const rec = (await soql(cfg, `${ACCOUNT_SELECT} WHERE Id = '${id}' LIMIT 1`, 20_000))[0]
+    if (!rec) return null
+    const row = accountRow(rec, 'production')
+    await d
+      .insert(ceSfAccounts)
+      .values({ ...row, members: [], how: null })
+      .onConflictDoUpdate({ target: ceSfAccounts.sfdcId, set: { ...row, loadedAt: new Date() } })
+    const [r] = await d.select().from(ceSfAccounts).where(eq(ceSfAccounts.sfdcId, row.sfdcId)).limit(1)
+    return r ? toAccount(r) : null
+  }
+  const [r] = await d
+    .select()
+    .from(ceSfAccounts)
+    .where(id.length === 18 ? eq(ceSfAccounts.sfdcId, id) : sql`left(${ceSfAccounts.sfdcId}, 15) = ${id}`)
+    .limit(1)
+  return r ? toAccount(r) : null
+}
+
+/** Salesforce accounts by name or id, for picking one by hand: customers and the largest ARR first. */
+export async function searchSf(d: Database, q: string): Promise<SfAccount[]> {
+  const term = q.trim().slice(0, 80)
+  if (term.length < 2) return []
+  const rows = await d
+    .select()
+    .from(ceSfAccounts)
+    .where(or(ilike(ceSfAccounts.name, `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`), looksLikeAccountId(term) ? sql`left(${ceSfAccounts.sfdcId}, 15) = ${term.slice(0, 15)}` : sql`false`))
+    .orderBy(sql`(${ceSfAccounts.type} = 'Customer') DESC`, sql`${ceSfAccounts.arr} DESC NULLS LAST`, ceSfAccounts.name)
+    .limit(15)
+  return rows.map(toAccount)
+}
+
+/** Set a client's Salesforce account by hand, after verifying it. */
+export async function linkSf(d: Database, clientId: string, members: string[], raw: string, by: string | null, byName: string | null): Promise<SfAccount> {
+  const a = await verifySf(d, raw)
+  if (!a) throw new Error(`${raw.trim() || 'That'} is not a Salesforce account${sfConfigFromEnv() ? '' : ' in the loaded Salesforce snapshot'}.`)
+  if (a.source !== 'production') throw new Error(`${a.name} is a sandbox account, not a real Salesforce account.`)
+  const ix = await index(d)
+  const auto = matchOf({ ...ix, links: new Map() }, clientId, members).account?.sfdcId ?? null
+  await d
+    .insert(ceSfLinks)
+    .values({ clientId, sfdcId: a.sfdcId, autoSfdcId: auto, by, byName })
+    .onConflictDoUpdate({ target: ceSfLinks.clientId, set: { sfdcId: a.sfdcId, autoSfdcId: auto, by, byName, at: new Date() } })
+  clearSfCache()
+  return a
+}
+
+/** Back to the automatic match. */
+export async function unlinkSf(d: Database, clientId: string) {
+  await d.delete(ceSfLinks).where(and(eq(ceSfLinks.clientId, clientId)))
+  clearSfCache()
+}

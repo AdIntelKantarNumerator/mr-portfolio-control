@@ -9,7 +9,7 @@ import { ceAccounts, ceClients, ceJudgments, ceMagSearches, ceOverrides, cePlanE
 import { completeJson } from '@/lib/llm'
 import { clientIdOf, clientName, cluster, isCanadian, isInternal, links, type Ask, type Link, type MatchAccount, type Override } from './match'
 import { isHoldingFromList, listByMember } from './migration/list'
-import { sfSummaries, type SfSummary } from './salesforce'
+import { sfMatches, type SfMatch } from './salesforce'
 import { memberKey, parseMember, PLATFORMS, type Entitlements, type Platform, type Snapshot } from './types'
 
 const BATCH = 800
@@ -278,13 +278,13 @@ export interface ClientRow {
   company: string | null
   members: Array<{ key: string; platform: Platform; accountId: string; name: string; active: boolean; users: number; activeUsers: number; reports: number; summary: string | null }>
   how: Link[]
-  /** Salesforce: owners, segment, line of business, ARR (salesforce.ts); null when none matched or not loaded. */
-  salesforce: SfSummary | null
+  /** Its Salesforce account (salesforce.ts): set by hand or matched, the account team, ARR, contract end. */
+  salesforce: SfMatch
 }
 
 export async function listClients(
   d: Database,
-  o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: 'reports' | 'name' | 'users' | 'logins'; active?: boolean; internal?: boolean; canada?: boolean; limit?: number; offset?: number },
+  o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: 'reports' | 'name' | 'users' | 'logins' | 'arr'; active?: boolean; internal?: boolean; canada?: boolean; sf?: 'matched' | 'unmatched'; limit?: number; offset?: number },
 ): Promise<{ rows: ClientRow[]; total: number }> {
   // A client renamed in its Migration Plan's review shows the new name here too, while the built name still matches.
   const renames = new Map<string, { name: string; label: string; by: string }>()
@@ -313,7 +313,12 @@ export async function listClients(
     return ids.size
   }
   const mcount = new Map(all.map((c) => [c.clientId, magnifierOf(c.members as string[])]))
+  // Salesforce for every client: the filter, and which clients share an account, need them all.
+  const sf = await sfMatches(d, all.map((c) => ({ id: c.clientId, members: c.members as string[] })))
+  const sfOf = (id: string) => sf.get(id)!
   let rows = all.filter((c) => {
+    if (o.sf === 'matched' && !sfOf(c.clientId).account) return false
+    if (o.sf === 'unmatched' && sfOf(c.clientId).account) return false
     const ps = c.platforms as Platform[]
     if (o.platform === 'multi' ? ps.length < 2 : o.platform && o.platform !== 'all' && !ps.includes(o.platform)) return false
     if (o.active && !c.active) return false
@@ -321,6 +326,8 @@ export async function listClients(
     if (!o.canada && c.canada) return false
     if (!needle) return true
     if (c.name.toLowerCase().includes(needle) || (c.company ?? '').toLowerCase().includes(needle)) return true
+    const acc = sfOf(c.clientId).account
+    if (acc && (acc.name.toLowerCase().includes(needle) || acc.sfdcId.toLowerCase().startsWith(needle))) return true
     return (c.members as string[]).some((k) => {
       const a = acct.get(k)
       return !!a && (a.name.toLowerCase().includes(needle) || (a.company ?? '').toLowerCase().includes(needle) || a.accountId.toLowerCase() === needle)
@@ -328,11 +335,10 @@ export async function listClients(
   })
   const sort = o.sort ?? 'reports'
   rows = rows.sort((a, b) =>
-    sort === 'name' ? a.name.localeCompare(b.name) : sort === 'logins' ? b.logins30 - a.logins30 || b.activeUsers - a.activeUsers || a.name.localeCompare(b.name) : sort === 'users' ? b.users - a.users || a.name.localeCompare(b.name) : b.reports - a.reports || b.magSearches - a.magSearches || mcount.get(b.clientId)! - mcount.get(a.clientId)! || b.activeUsers - a.activeUsers || a.name.localeCompare(b.name),
+    sort === 'arr' ? (sfOf(b.clientId).account?.arr ?? -1) - (sfOf(a.clientId).account?.arr ?? -1) || a.name.localeCompare(b.name) : sort === 'name' ? a.name.localeCompare(b.name) : sort === 'logins' ? b.logins30 - a.logins30 || b.activeUsers - a.activeUsers || a.name.localeCompare(b.name) : sort === 'users' ? b.users - a.users || a.name.localeCompare(b.name) : b.reports - a.reports || b.magSearches - a.magSearches || mcount.get(b.clientId)! - mcount.get(a.clientId)! || b.activeUsers - a.activeUsers || a.name.localeCompare(b.name),
   )
   const total = rows.length
   const page = rows.slice(o.offset ?? 0, (o.offset ?? 0) + (o.limit ?? 100))
-  const sf = await sfSummaries(d, page.map((c) => ({ id: c.clientId, members: c.members as string[] })))
   return {
     total,
     rows: page.map((c) => ({
@@ -352,7 +358,7 @@ export async function listClients(
       holding: isHoldingFromList(c.members as string[], byMember),
       company: c.company,
       how: c.how as Link[],
-      salesforce: sf.get(c.clientId) ?? null,
+      salesforce: sfOf(c.clientId),
       members: (c.members as string[])
         .map((k) => {
           const a = acct.get(k)

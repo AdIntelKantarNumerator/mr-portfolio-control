@@ -2776,7 +2776,28 @@ export const ceSfAccounts = pgTable('ce_sf_accounts', {
   how: text('how'),
   /** sandbox | production */
   source: text('source').notNull(),
+  /** Salesforce's account Type (Customer, Prospect, ...). */
+  type: text('type'),
+  /** Next_Renewal_Date__c: when the current contract ends (Scott, 2 December 2026). */
+  contractEnd: date('contract_end', { mode: 'string' }),
+  /** The account team: [{ role, name }] from the account's user fields (owner, client partners, CSMs, reps). */
+  reps: jsonb('reps').notNull().default([]),
   loadedAt: timestamp('loaded_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
+ * A client's Salesforce account set by hand (Scott, 2 December 2026: "allow the user to edit this if they need to fix
+ * a mismatch"), verified as a real Salesforce account when saved. Without a row the client takes its automatic match
+ * (ce_sf_accounts.members). Revert deletes the row. Keyed by client id, so a regrouping that changes the id drops it.
+ */
+export const ceSfLinks = pgTable('ce_sf_links', {
+  clientId: text('client_id').primaryKey(),
+  sfdcId: text('sfdc_id').notNull(),
+  /** The automatic match when the link was set, for the record. */
+  autoSfdcId: text('auto_sfdc_id'),
+  by: text('by'),
+  byName: text('by_name'),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
 })
 
 /**

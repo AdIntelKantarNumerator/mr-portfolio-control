@@ -12,7 +12,7 @@
  *   1. the Migration Account List's own match for the account (ce_migration_list, by its Salesforce id);
  *   2. churnzero_vx2_external_id__c: the Magnifier account code;
  *   3. churnzero_vx1_external_id__c: the 360 license group, so every 360 user set in it (read from 360).
- * Accounts with no ARR and no match are not loaded.
+ * Every account is loaded (about 66,000), matched or not, so a client can be linked to any of them by hand.
  */
 import 'dotenv/config'
 import { readFileSync } from 'node:fs'
@@ -29,40 +29,16 @@ const readEnv = (p: string) =>
       .map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '')]),
   ) as Record<string, string>
 
-type Rec = Record<string, unknown>
 
-async function soql(env: Record<string, string>, q: string): Promise<Rec[]> {
-  const host = env.SF_DOMAIN!.replace(/^https?:\/\//, '').replace(/\/+$/, '')
-  const tok = (await fetch(`https://${host}/services/oauth2/token`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.SF_CLIENT_ID!, client_secret: env.SF_CLIENT_SECRET! }),
-  }).then((r) => r.json())) as { access_token?: string; instance_url?: string; error_description?: string }
-  if (!tok.access_token) throw new Error(`Salesforce sign-in failed: ${tok.error_description ?? 'no token'}`)
-  const auth = { authorization: `Bearer ${tok.access_token}` }
-  const versions = (await fetch(`${tok.instance_url}/services/data/`, { headers: auth }).then((r) => r.json())) as Array<{ version: string }>
-  const v = versions.map((x) => x.version).sort((a, b) => Number(b) - Number(a))[0]
-  let r = (await fetch(`${tok.instance_url}/services/data/v${v}/query?q=${encodeURIComponent(q)}`, { headers: auth }).then((x) => x.json())) as { records?: Rec[]; nextRecordsUrl?: string; message?: string }[] | { records?: Rec[]; nextRecordsUrl?: string }
-  if (Array.isArray(r)) throw new Error(`Salesforce: ${r[0]?.message ?? 'query failed'}`)
-  const out = [...(r.records ?? [])]
-  while (r.nextRecordsUrl) {
-    r = (await fetch(`${tok.instance_url}${r.nextRecordsUrl}`, { headers: auth }).then((x) => x.json())) as { records?: Rec[]; nextRecordsUrl?: string }
-    out.push(...(r.records ?? []))
-  }
-  return out
-}
-
-const s = (v: unknown) => (v == null || v === '' ? null : String(v).trim())
 
 async function main() {
   const url = process.env.DATABASE_URL ?? ''
   if (!PROD && url && !url.startsWith('pglite:')) throw new Error('Sandbox data goes into the local database only: unset DATABASE_URL or point it at pglite:, or load production with --prod.')
   const env = readEnv(ENV_FILE)
-  const rows = await soql(
-    env,
-    `SELECT Id, Name, Owner.Name, Account_Manager__r.Name, Client_Segment__c, CE_Segment__c, Line_of_Business__c, ARR_Current_Year__c, Client_Partner_Tier__c, churnzero_vx1_external_id__c, churnzero_vx2_external_id__c
-     FROM Account WHERE ARR_Current_Year__c > 0 OR churnzero_vx1_external_id__c != null OR churnzero_vx2_external_id__c != null`,
-  )
+  const { soql, ACCOUNT_SELECT, accountRow } = await import('../src/lib/client-eval/sf-api')
+  // Every account (Scott, 2 December 2026): a client may be linked by hand to any of them, and the link is verified
+  // against this snapshot when the app has no Salesforce credentials of its own.
+  const rows = await soql({ domain: env.SF_DOMAIN!, clientId: env.SF_CLIENT_ID!, clientSecret: env.SF_CLIENT_SECRET! }, ACCOUNT_SELECT, 600_000)
   console.log(`Read ${rows.length} Salesforce accounts (${PROD ? 'production' : 'sandbox'}).`)
 
   // 360 license groups' user sets, for the VX1 ids.
@@ -89,38 +65,18 @@ async function main() {
         listed.forEach((m) => members.add(m))
         how.push('Migration Account List')
       }
-      const vx2 = s(r.churnzero_vx2_external_id__c)
-      const mag = vx2 ? magnifier.get(vx2.toLowerCase()) : undefined
+      const row = accountRow(r, PROD ? 'production' : 'sandbox')
+      const mag = row.vx2 ? magnifier.get(row.vx2.toLowerCase()) : undefined
       if (mag) {
         members.add(mag)
-        how.push(`Magnifier code ${vx2}`)
+        how.push(`Magnifier code ${row.vx2}`)
       }
-      const vx1 = s(r.churnzero_vx1_external_id__c)
-      const sets = vx1 ? (setsOfGroup.get(vx1) ?? []).filter((m) => known.has(m)) : []
+      const sets = row.vx1 ? (setsOfGroup.get(row.vx1) ?? []).filter((m) => known.has(m)) : []
       if (sets.length) {
         sets.forEach((m) => members.add(m))
-        how.push(`360 license group ${vx1}`)
+        how.push(`360 license group ${row.vx1}`)
       }
-      const arr = Number(r.ARR_Current_Year__c) || null
-      if (!members.size && !arr) continue
-      const owner = r.Owner as Rec | null
-      const csm = r.Account_Manager__r as Rec | null
-      out.push({
-        sfdcId: id,
-        name: s(r.Name) ?? id,
-        owner: s(owner?.Name),
-        csm: s(csm?.Name),
-        segment: s(r.Client_Segment__c),
-        ceSegment: s(r.CE_Segment__c),
-        lineOfBusiness: s(r.Line_of_Business__c),
-        arr,
-        tier: s(r.Client_Partner_Tier__c),
-        vx1,
-        vx2,
-        members: [...members],
-        how: how.join('; ') || null,
-        source: PROD ? 'production' : 'sandbox',
-      })
+      out.push({ ...row, members: [...members], how: how.join('; ') || null })
     }
     await db.transaction(async (tx) => {
       await tx.delete(sc.ceSfAccounts)
@@ -136,6 +92,8 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error((e as Error).message)
+  // A failed insert's message is the whole statement; the database's own reason is in cause.
+  const err = e as Error & { cause?: Error }
+  console.error(err.cause?.message ?? err.message.slice(0, 500))
   process.exit(1)
 })
