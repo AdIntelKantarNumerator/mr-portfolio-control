@@ -1306,7 +1306,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
           for (const r of reports) {
             const spec = specs.get(r.id!.toLowerCase())
             if (!spec) continue
-            const ph = reportPhase(describe360(spec, look), look.type)
+            const ph = reportPhase(describe360(spec, look), look.type, look.calc)
             r.phase = ph.phase
             r.phaseWhy = { because: ph.because, unknown: ph.unknown, laterMedia: ph.laterMedia }
           }

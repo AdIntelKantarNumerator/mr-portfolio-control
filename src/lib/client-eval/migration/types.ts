@@ -8,7 +8,7 @@ import type { Platform } from '../types'
 import type { SearchAlert, Tier } from '../tier-labels'
 import type { AccountType, CountryCode, Role, SetKey } from './catalog'
 
-export const PLAN_VERSION = 4
+export const PLAN_VERSION = 5
 
 /** A choice and why it was made. */
 export interface Reasoned<T> {

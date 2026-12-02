@@ -25,7 +25,7 @@ const acct = (key: string, name: string, from: Array<[string, string]>): PlanAcc
 })
 
 const plan = (): MigrationPlan => ({
-  version: 4,
+  version: 5,
   clientId: '360:1',
   client: 'Sinclair',
   built: '2026-12-01',
@@ -168,4 +168,13 @@ test('names: the client and an account renamed, other edits still find the accou
   assert.equal(applyEdits(plan(), [e('name', 'client', { name: 'X', label: 'Not Sinclair' })]).stale.length, 1)
   assert.throws(() => cleanEdit('name', { name: '   ', label: 'A' }), /empty/)
   assert.deepEqual(cleanEdit('name', { name: '  Sinclair   Inc. ', label: 'Sinclair' }), { name: 'Sinclair Inc.', label: 'Sinclair' })
+})
+
+test('report phases follow the re-read sheet: filter-level fields, more measures, calculations', () => {
+  const none = () => undefined
+  assert.equal(reportPhase(described({ rows: [{ e: 797, label: 'DOW' }], selections: [{ mpt: 1, e: 920, label: 'Advertiser', picked: [{ id: 1, name: 'Acme' }], excluded: [] }] }), none).phase, 1)
+  assert.equal(reportPhase(described({ data: [{ e: 820, label: 'GRPE', calc: 0, demo: true }, { e: 807, label: 'Pages', calc: 0, demo: false }] }), none).phase, 1)
+  assert.equal(reportPhase(described({ rows: [{ e: 483, label: 'Transaction Type' }] }), none).phase, 4)
+  const calc = reportPhase(described({ data: [{ e: 800, label: '$', calc: 7, demo: false }, { e: 838, label: 'Clicks', calc: 0, demo: false }] }), none, () => 'growth %')
+  assert.deepEqual(calc.unknown.sort(), ['Clicks', 'Growth %'])
 })
