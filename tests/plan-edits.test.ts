@@ -176,5 +176,7 @@ test('report phases follow the re-read sheet: filter-level fields, more measures
   assert.equal(reportPhase(described({ data: [{ e: 820, label: 'GRPE', calc: 0, demo: true }, { e: 807, label: 'Pages', calc: 0, demo: false }] }), none).phase, 1)
   assert.equal(reportPhase(described({ rows: [{ e: 483, label: 'Transaction Type' }] }), none).phase, 4)
   const calc = reportPhase(described({ data: [{ e: 800, label: '$', calc: 7, demo: false }, { e: 838, label: 'Clicks', calc: 0, demo: false }] }), none, () => 'growth %')
-  assert.deepEqual(calc.unknown.sort(), ['Clicks', 'Growth %'])
+  assert.equal(calc.phase, 4)
+  assert.deepEqual(calc.unknown, [])
+  assert.equal(reportPhase(described({ data: [{ e: 800, label: '$', calc: 3, demo: false }] }), none, () => 'vertical %').phase, 1)
 })

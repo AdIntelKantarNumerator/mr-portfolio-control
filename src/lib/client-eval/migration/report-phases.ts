@@ -102,6 +102,8 @@ const DIMENSION: Record<number, [string, Phase]> = {
   431: ['Format (radio / other)', 4],
   329: ['League / Event', 3],
   320: ['First appear date', 1],
+  // In the sheet with no phase yet: the last phase for now (Scott, 2 December 2026).
+  319: ['Creative attributes', 4],
   311: ['Ad Code', 1],
   460: ['Ad Code', 1],
   321: ['Ad Code', 1],
@@ -138,12 +140,17 @@ const METRIC: Record<number, [string, Phase]> = {
   807: ['Pages (print)', 1],
   827: ['Inches (print)', 2],
   808: ['Ad size (print, magazine)', 2],
+  // In the sheet with no phase yet: the last phase for now (Scott, 2 December 2026).
+  838: ['Clicks', 4],
 }
 
-/** Calculations on a measure (360 calc names): the sheet lists growth but gives it no phase yet. */
+/**
+ * Calculations on a measure (360 calc names). Growth is in the sheet with no phase yet, so the last phase for now;
+ * share of total (360's horizontal and vertical %) is not in the sheet and is assumed Phase 1 (Scott, 2 December 2026).
+ */
 const CALC: Array<[RegExp, string, Phase | null]> = [
-  [/growth/i, 'Growth %', null],
-  [/horizontal|vertical|%/i, 'Share of total %', null],
+  [/growth/i, 'Growth %', 4],
+  [/horizontal|vertical|%/i, 'Share of total %', 1],
 ]
 
 /** Legacy media names (360's submedia and media) -> the media tab's phase. */
