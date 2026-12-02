@@ -17,6 +17,7 @@ import { CLIENT_TARGET, itemKey, type AccountsEdit, type AddedItem, type EditKin
 import type { GpcHit } from '@/lib/client-eval/migration/gpc-search'
 import { impactLists } from '@/lib/client-eval/migration/impact'
 import type { SfAccount, SfMatch } from '@/lib/client-eval/salesforce'
+import type { SfSourceInfo } from '@/lib/client-eval/sf-refresh'
 import { accountPlanId } from '@/lib/client-eval/migration/mode'
 import type { MigrationPlan, PlanAccount, PlanSavedView, PlanUser, PlanWorkspace } from '@/lib/client-eval/migration/types'
 import { migratesAsAlert, TIER_LABEL, TIER_SHORT, type SearchAlert, type Tier } from '@/lib/client-eval/tier-labels'
@@ -69,21 +70,27 @@ function Badge({ p, onClick, title }: { p: Platform; onClick?: () => void; title
 
 function Sources({ contact, onReady }: { contact: string; onReady: () => void }) {
   const [list, setList] = useState<Source[] | null>(null)
-  const [confirm, setConfirm] = useState<Platform | null>(null)
+  const [sf, setSf] = useState<SfSourceInfo | null>(null)
+  const [confirm, setConfirm] = useState<Platform | 'salesforce' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const running = list?.some((s) => s.status === 'running') ?? false
+  const running = (list?.some((s) => s.status === 'running') ?? false) || sf?.status === 'running'
   const was = useRef(false)
 
   const load = useCallback(async () => {
     try {
-      setList((await get<{ sources: Source[] }>({ op: 'sources' })).sources)
+      const r = await get<{ sources: Source[]; salesforce: SfSourceInfo }>({ op: 'sources' })
+      setList(r.sources)
+      setSf(r.salesforce)
     } catch (e) {
       setError((e as Error).message)
     }
   }, [])
   useEffect(() => {
-    get<{ sources: Source[] }>({ op: 'sources' }).then(
-      (r) => setList(r.sources),
+    get<{ sources: Source[]; salesforce: SfSourceInfo }>({ op: 'sources' }).then(
+      (r) => {
+        setList(r.sources)
+        setSf(r.salesforce)
+      },
       (e) => setError((e as Error).message),
     )
   }, [])
@@ -98,11 +105,11 @@ function Sources({ contact, onReady }: { contact: string; onReady: () => void })
     return () => clearInterval(t)
   }, [running, load, onReady])
 
-  async function refresh(p: Platform) {
+  async function refresh(p: Platform | 'salesforce') {
     setConfirm(null)
     setError(null)
     try {
-      await post({ op: 'refresh', platform: p })
+      await post(p === 'salesforce' ? { op: 'sf-refresh' } : { op: 'refresh', platform: p })
       await load()
     } catch (e) {
       setError((e as Error).message)
@@ -157,11 +164,56 @@ function Sources({ contact, onReady }: { contact: string; onReady: () => void })
             </div>
           )
         })}
+        {sf ? (
+          <div className={`ce-source ce-st-${sf.status}`}>
+            <div className="ce-source-head">
+              <span className="ce-badge ce-sf-badge">Salesforce</span>
+              {sf.refreshable ? null : (
+                <span className="ce-snaponly" title={`This server has no Salesforce credentials yet: refreshed from a laptop. Ask ${contact}.`}>
+                  Snapshot only
+                </span>
+              )}
+              {sf.refreshable && sf.status !== 'running' ? (
+                <button type="button" className="btn ce-refresh" onClick={() => setConfirm('salesforce')}>
+                  Refresh
+                </button>
+              ) : null}
+            </div>
+            {sf.status === 'running' ? (
+              <div className="ce-progress">
+                <div className="ce-progress-step">{sf.step ?? 'Working'}…</div>
+                <div className="ce-track">
+                  <div className="ce-bar ce-indet" />
+                </div>
+              </div>
+            ) : sf.status === 'empty' ? (
+              <div className="ce-source-meta">Not loaded yet.</div>
+            ) : (
+              <div className="ce-source-meta">
+                {sf.counts ? (
+                  <b>
+                    {n(sf.counts.accounts ?? 0)} accounts · {n(sf.counts.matched ?? 0)} matched
+                  </b>
+                ) : null}
+                <span>
+                  As of {when(sf.loadedAt)}
+                  {sf.loadedBy === 'nightly' ? ' (nightly)' : ''}
+                </span>
+                {sf.status === 'failed' ? <span className="ce-bad">Last refresh failed: {sf.error}</span> : null}
+              </div>
+            )}
+            <div className="ce-source-note">{sf.refreshable ? 'Refreshes nightly at 2 a.m. ET. Read only.' : `Ping ${contact} to refresh.`}</div>
+          </div>
+        ) : null}
       </div>
       {error ? <p className="mr-said mr-bad">{error}</p> : null}
       {confirm ? (
-        <Modal title={`Refresh ${PLATFORM_LABEL[confirm]}?`} onClose={() => setConfirm(null)}>
-          <p>This reads every {PLATFORM_LABEL[confirm]} client, user and entitlement again and rebuilds the client list. It takes a few minutes. The current snapshot stays on screen until it finishes.</p>
+        <Modal title={`Refresh ${confirm === 'salesforce' ? 'Salesforce' : PLATFORM_LABEL[confirm]}?`} onClose={() => setConfirm(null)}>
+          <p>
+            {confirm === 'salesforce'
+              ? 'This reads every Salesforce account again (read only) and re-matches them to the clients. It takes a minute or two. Accounts set by hand stay as they are.'
+              : `This reads every ${PLATFORM_LABEL[confirm]} client, user and entitlement again and rebuilds the client list. It takes a few minutes. The current snapshot stays on screen until it finishes.`}
+          </p>
           <div className="pd-actions">
             <button type="button" className="btn" onClick={() => setConfirm(null)}>
               Cancel

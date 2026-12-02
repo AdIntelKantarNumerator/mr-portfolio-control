@@ -53,6 +53,14 @@ export async function register() {
     } catch (err) {
       console.error('[planner] could not start', err)
     }
+    // Client Evaluation's Salesforce snapshot, reloaded nightly at 2 a.m. New York time when this deployment has
+    // Salesforce credentials (lib/client-eval/sf-refresh.ts; Scott, 2 December 2026).
+    try {
+      const [{ startSfNightly }, { db }] = await Promise.all([import('./lib/client-eval/sf-refresh'), import('./db/client')])
+      startSfNightly(db)
+    } catch (err) {
+      console.error('[salesforce] nightly refresh could not start', err)
+    }
   }
 
   const url = process.env.DATABASE_URL?.trim()

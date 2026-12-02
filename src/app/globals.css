@@ -2627,7 +2627,9 @@ li:hover > .t > .row-edit, td:hover > .row-edit, .row-edit:focus-visible { opaci
 /* Client Evaluation (app/client-evaluation, 19 November 2026): snapshots, the client list, its popups. */
 .ce { display: flex; flex-direction: column; gap: 14px; }
 .ce-lede { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
-.ce-sources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.ce-sources { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1180px) { .ce-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ce-sf-badge { background: var(--blue-bg); color: var(--blue); }
 @media (max-width: 860px) { .ce-sources { grid-template-columns: 1fr; } }
 .ce-source { display: flex; flex-direction: column; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; min-width: 0; }
 .ce-source.ce-st-failed { border-color: color-mix(in srgb, var(--red) 40%, var(--line)); }

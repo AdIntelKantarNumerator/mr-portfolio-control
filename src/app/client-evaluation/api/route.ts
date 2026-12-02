@@ -23,6 +23,7 @@
  *   GET  ?op=sf-migrations&from&to                        Salesforce Export: approved migrations (CSV)
  *   GET  ?op=sf-search&q / ?op=sf-clients&id               Salesforce accounts by name or id; the clients sharing one
  *   POST { op: 'sf-link', client, sfdcId } / sf-unlink     set a client's Salesforce account by hand (verified) / revert
+ *   POST { op: 'sf-refresh' }                              reload the Salesforce snapshot (also nightly, sf-refresh.ts)
  *   POST { op: 'plan-edit', client, kind, target, value }   an edit to a Migration Plan in review
  *   POST { op: 'plan-revert', client, kind, target }        back to the recommendation
  *   POST { op: 'plan-review', client, section }             "Reviewed & Approved" (setup | preconfig)
@@ -56,6 +57,7 @@ import { SET_TYPE, type SetKey } from '@/lib/client-eval/migration/catalog'
 import { runSetupStep, SETUP_STEPS } from '@/lib/client-eval/migration/setup-steps'
 import { clientsOfSf, linkSf, searchSf, sfForMembers, sfMatchFor, unlinkSf } from '@/lib/client-eval/salesforce'
 import { clientsCsv, migrationsCsv } from '@/lib/client-eval/sf-exports'
+import { sfSource, startSfRefresh } from '@/lib/client-eval/sf-refresh'
 import { accountOfPlan } from '@/lib/client-eval/migration/mode'
 import { isPlatform, parseMember } from '@/lib/client-eval/types'
 
@@ -86,7 +88,7 @@ export async function GET(req: Request) {
   try {
     if (op === 'sources') {
       const s = await sources(db)
-      return NextResponse.json({ sources: s.map((x) => ({ ...x, refreshable: canRefreshHere(x.platform) })) })
+      return NextResponse.json({ sources: s.map((x) => ({ ...x, refreshable: canRefreshHere(x.platform) })), salesforce: await sfSource(db) })
     }
     if (op === 'clients') {
       const platform = u.get('platform') ?? 'all'
@@ -273,6 +275,10 @@ export async function POST(req: Request) {
       if (!who.isAdmin) return bad('Only Portfolio admins can refresh the plans.', 403)
       const client = typeof body.client === 'string' && body.client ? body.client.slice(0, 300) : undefined
       return NextResponse.json({ ok: true, queued: await refreshPlans(by, client) })
+    }
+    if (body.op === 'sf-refresh') {
+      const r = await startSfRefresh(db, byName || by)
+      return 'error' in r ? bad(r.error, 409) : NextResponse.json({ ok: true })
     }
     if (body.op === 'refresh') {
       if (!isPlatform(body.platform)) return bad('Unknown platform.')
