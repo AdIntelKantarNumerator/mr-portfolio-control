@@ -15,6 +15,17 @@ import type { Described } from '@/lib/import360/decode'
 export type Phase = 1 | 2 | 3 | 4
 
 /**
+ * What each phase brings and when it is expected (Scott, 3 December 2026: Phase 1 end of January, then one a month).
+ * The summaries follow the tables below.
+ */
+export const PHASE_INFO: Record<Phase, { when: string; summary: string }> = {
+  1: { when: 'End of January 2027', summary: 'TV, CTV, digital, search, social, radio and podcasts. Spend, units, impressions, GRPs, CPM/CPP and share of total, by brand, category, market, program, daypart and property.' },
+  2: { when: 'End of February 2027', summary: 'Magazines and newspapers: pages, inches and print ad size. Cinema impressions and the broadcast calendar.' },
+  3: { when: 'End of March 2027', summary: 'Out-of-home and cinema. Genre, league / event, seconds and average :30 spend and units.' },
+  4: { when: 'End of April 2027', summary: 'The rest: clicks, growth %, device, creative attributes, print detail (section, zone, color, page), search keywords, mediator roles and promos.' },
+}
+
+/**
  * 360 entity type -> the sheet's field and its Phase (dimensions tab, column "Phase"; re-read 2 December 2026).
  * 360 has a second entity type (9xx) for several fields when they are used as a filter; both map to the same row.
  */

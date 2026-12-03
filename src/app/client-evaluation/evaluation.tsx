@@ -19,6 +19,7 @@ import { impactLists } from '@/lib/client-eval/migration/impact'
 import type { SfAccount, SfMatch } from '@/lib/client-eval/salesforce'
 import type { SfSourceInfo } from '@/lib/client-eval/sf-refresh'
 import { accountPlanId } from '@/lib/client-eval/migration/mode'
+import { PHASE_INFO, type Phase } from '@/lib/client-eval/migration/report-phases'
 import type { MigrationPlan, PlanAccount, PlanSavedView, PlanUser, PlanWorkspace } from '@/lib/client-eval/migration/types'
 import { migratesAsAlert, TIER_LABEL, TIER_SHORT, type SearchAlert, type Tier } from '@/lib/client-eval/tier-labels'
 import { csvField } from '@/lib/client-eval/csv'
@@ -2348,12 +2349,19 @@ function PhaseCounts({ reports }: { reports: NonNullable<MigrationPlan['reports'
     by.set(k, (by.get(k) ?? 0) + 1)
   }
   if (by.size === 1 && by.has('Not phased')) return <p className="ce-muted ce-sm">Rebuild the plan to see each report&apos;s phase.</p>
+  // Every phase gets a tile, with what it brings and when, even when none of this client's reports are in it.
+  const tiles: Array<[string, number, Phase | null]> = ([1, 2, 3, 4] as Phase[]).map((p) => [`Phase ${p}`, by.get(`Phase ${p}`) ?? 0, p])
+  if (by.has('Not phased')) tiles.push(['Not phased', by.get('Not phased')!, null])
   return (
-    <div className="ce-plan-stats">
-      {[...by].sort().map(([k, v]) => (
-        <div key={k} className={k === 'Phase 1' ? 'ce-tile-green' : k === 'Not phased' ? '' : 'ce-tile-blue'}>
+    <div className="ce-plan-stats ce-phase-tiles">
+      {tiles.map(([k, v, p]) => (
+        <div key={k} className={p === 1 ? 'ce-tile-green' : p ? 'ce-tile-blue' : ''}>
           <b>{n(v)}</b>
-          <span>{k}</span>
+          <span className="ce-phase-head">
+            {k}
+            {p && <em>{PHASE_INFO[p].when}</em>}
+          </span>
+          {p && <small>{PHASE_INFO[p].summary}</small>}
         </div>
       ))}
     </div>

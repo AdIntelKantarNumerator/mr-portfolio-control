@@ -2870,6 +2870,11 @@ button.ce-badge { cursor: pointer; }
 .ce-plan-stats > .ce-tile-green b { color: var(--green); }
 .ce-plan-stats > .ce-tile-violet { background: var(--violet-bg); border-color: transparent; }
 .ce-plan-stats > .ce-tile-violet b { color: var(--violet); }
+/* Report phase tiles: count, phase + expected timing, what the phase brings (3 December 2026). */
+.ce-phase-tiles > div { gap: 4px; }
+.ce-phase-tiles .ce-phase-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-weight: 700; color: var(--ink); font-size: 13px; }
+.ce-phase-tiles .ce-phase-head em { font-style: normal; font-weight: 600; color: var(--muted); }
+.ce-phase-tiles small { font-size: 12px; line-height: 1.4; color: var(--muted); }
 .ce-check { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
 .ce-check li { padding-left: 24px; position: relative; }
 .ce-check li::before { content: '☐'; position: absolute; left: 2px; color: var(--muted); }
