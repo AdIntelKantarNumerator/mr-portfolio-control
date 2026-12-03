@@ -377,6 +377,10 @@ export async function POST(req: Request) {
       if (!ids.length) return bad('Tick the clients to group.')
       const list: Array<{ kind: 'merge'; member: string; withMember: string; by: string | null }> = []
       for (const id of ids) for (const m of (await clientMembers(db, id)) ?? []) if (!target.includes(m)) list.push({ kind: 'merge', member: m, withMember: target[0]!, by })
+      // The chosen client's Salesforce account before the grouping: the merged client keeps it (Scott, 3 December
+      // 2026), even when it was only matched automatically and an absorbed client's account has more ARR.
+      const keptSf = await sfMatchFor(db, under, null)
+      const keptName = (await clientOfMember(db, target[0]!))?.name ?? null
       await addOverrides(db, list)
       // The merged client keeps the chosen client's Salesforce link, rename, edits and approvals, whatever its id
       // becomes; the absorbed clients' go. Its plan is rebuilt now (regroup.ts).
@@ -384,6 +388,10 @@ export async function POST(req: Request) {
       if (merged) {
         await carryClientState(db, under, ids, merged)
         clearSfCache()
+        if (keptSf.account && keptSf.how !== 'edited') await linkSf(db, merged.id, merged.members, keptSf.account.sfdcId, by, byName).catch(() => {})
+        // And its name: the merged client may be built under an absorbed client's name. A rename it had was carried.
+        const renamed = (await readEdits(db, merged.id)).some((e) => e.kind === 'name' && e.target === 'client')
+        if (!renamed && keptName && merged.name !== keptName) await saveEdit(db, merged.id, 'name', 'client', { name: keptName, label: merged.name }, by, byName)
         await requestPlan(merged.id, by).catch(() => {})
       }
       return NextResponse.json({ ok: true, moved: list.length, client: merged?.id ?? null })

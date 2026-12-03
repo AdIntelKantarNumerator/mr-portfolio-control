@@ -384,6 +384,8 @@ export function ClientEvaluation({ contact }: { contact: string }) {
   const [total, setTotal] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** What the last grouping did, shown above the list until dismissed. */
+  const [notice, setNotice] = useState<string | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   /** Clients ticked for export, by id, with their names; kept across searches and pages. */
   const [picked, setPicked] = useState<Map<string, string>>(new Map())
@@ -521,6 +523,14 @@ export function ClientEvaluation({ contact }: { contact: string }) {
         ) : null}
       </div>
       {error ? <p className="mr-said mr-bad">{error}</p> : null}
+      {notice ? (
+        <p className="mr-said mr-good ce-notice">
+          {notice}{' '}
+          <button type="button" className="btn ce-sm" onClick={() => setNotice(null)}>
+            OK
+          </button>
+        </p>
+      ) : null}
 
       <div className="ce-table">
         <table className="dtable">
@@ -743,8 +753,11 @@ export function ClientEvaluation({ contact }: { contact: string }) {
           title={`Group ${n(top.ids.length)} client${top.ids.length === 1 ? '' : 's'} under…`}
           note={`Every account of ${top.names.slice(0, 4).join(', ')}${top.names.length > 4 ? ` and ${n(top.names.length - 4)} more` : ''} joins the client you pick, and is planned with it. Kept through refreshes; split an account out again from the client's row.`}
           exclude={top.ids}
+          working={(target) => `Grouping ${n(top.ids.length)} client${top.ids.length === 1 ? '' : 's'} under ${target.name}`}
           onPick={async (target) => {
-            await post({ op: 'group', clients: top.ids, under: target.id })
+            const r = (await post({ op: 'group', clients: top.ids, under: target.id })) as { moved?: number }
+            const moved = r.moved ?? 0
+            setNotice(`Grouped ${n(top.ids.length)} client${top.ids.length === 1 ? '' : 's'} (${n(moved)} account${moved === 1 ? '' : 's'}) under ${target.name}. It keeps its own Salesforce account and name; its migration plan is being rebuilt.`)
             pop()
             setPicked(new Map())
             setOpen(null)
@@ -3605,7 +3618,23 @@ function SavedViewsTab({ plan, userName }: { plan: MigrationPlan; userName: Map<
 
 // ------------------------------------------------------------------ merging by hand
 
-function ClientPickPopup({ title, note, exclude, onPick, onClose }: { title: string; note: string; exclude: string[]; onPick: (target: ClientRow) => Promise<void>; onClose: () => void }) {
+function ClientPickPopup({
+  title,
+  note,
+  exclude,
+  working,
+  onPick,
+  onClose,
+}: {
+  title: string
+  note: string
+  exclude: string[]
+  /** What the popup says while the pick is being saved. */
+  working?: (target: ClientRow) => string
+  onPick: (target: ClientRow) => Promise<void>
+  onClose: () => void
+}) {
+  const [target, setTarget] = useState<ClientRow | null>(null)
   const [q, setQ] = useState('')
   const [found, setFound] = useState<ClientRow[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -3622,6 +3651,7 @@ function ClientPickPopup({ title, note, exclude, onPick, onClose }: { title: str
     return () => clearTimeout(t)
   }, [q, skip])
   async function pick(target: ClientRow) {
+    setTarget(target)
     setBusy(true)
     setError(null)
     try {
@@ -3633,11 +3663,19 @@ function ClientPickPopup({ title, note, exclude, onPick, onClose }: { title: str
   }
   return (
     <Modal title={title} onClose={onClose}>
+      {busy && target ? (
+        <div className="ce-pop ce-working" role="status" aria-live="polite">
+          <span className="ce-spinner" aria-hidden="true" />
+          <div>
+            <b>{working ? working(target) : `Saving: ${target.name}`}…</b>
+            <p className="ce-muted">Moving the accounts and rebuilding the client list. This can take a minute; keep this page open.</p>
+          </div>
+        </div>
+      ) : (
       <div className="ce-pop">
         <p className="ce-muted">{note}</p>
         <input id="ce-merge-q" className="ce-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find the client" aria-label="Find the client" autoFocus />
         {error ? <p className="mr-said mr-bad">{error}</p> : null}
-        {busy ? <p className="ce-muted">Regrouping the client list…</p> : null}
         <div className="ce-merge-list">
           {(q.trim().length < 2 ? [] : found).map((c) => (
             <button key={c.id} type="button" className="ce-merge-pick" disabled={busy} onClick={() => void pick(c)}>
@@ -3652,6 +3690,7 @@ function ClientPickPopup({ title, note, exclude, onPick, onClose }: { title: str
           ))}
         </div>
       </div>
+      )}
     </Modal>
   )
 }

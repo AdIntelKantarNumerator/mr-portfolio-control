@@ -3015,3 +3015,10 @@ button.ce-pill { cursor: pointer; }
 .ce-pop > .ce-search, .ce-ws-add > .ce-search { flex: 0 0 auto; height: auto; }
 .ce-plan .ce-acct { align-items: stretch; }
 .ce-section-head .btn { white-space: normal; }
+
+/* Client Evaluation: a pick being saved (grouping, merging) — a spinner beside what is happening. */
+.ce-working { display: flex; gap: 14px; align-items: flex-start; padding: 18px 4px; }
+.ce-working b { font-size: 1.05rem; }
+.ce-spinner { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 3px solid color-mix(in srgb, currentColor 18%, transparent); border-top-color: var(--accent, #2563eb); animation: reassess-spin 0.9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .ce-spinner { animation-duration: 3s; } }
+.ce-notice { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
