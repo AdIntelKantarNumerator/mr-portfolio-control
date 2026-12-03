@@ -55,6 +55,7 @@ import { liveSearches, mongoUrl } from '@/lib/client-eval/saved-searches'
 import { canRefreshHere, startRefresh } from '@/lib/client-eval/refresh'
 import { CLIENT_SORTS, type ClientSort, accountDetail, accountTeams, addOverride, addOverrides, clientMembers, clientOfMember, clientPeople, listClients, sources } from '@/lib/client-eval/store'
 import { restrictionsOf } from '@/lib/client-eval/restrictions'
+import { carryClientState } from '@/lib/client-eval/regroup'
 import { applyEdits, type EditKind } from '@/lib/client-eval/migration/edits'
 import { addReview, cleanEdit, EDIT_KINDS, readEdits, readReviews, revertEdit, saveEdit, type Section } from '@/lib/client-eval/migration/plan-edits'
 import { searchGpc } from '@/lib/client-eval/migration/gpc-search'
@@ -377,7 +378,15 @@ export async function POST(req: Request) {
       const list: Array<{ kind: 'merge'; member: string; withMember: string; by: string | null }> = []
       for (const id of ids) for (const m of (await clientMembers(db, id)) ?? []) if (!target.includes(m)) list.push({ kind: 'merge', member: m, withMember: target[0]!, by })
       await addOverrides(db, list)
-      return NextResponse.json({ ok: true, moved: list.length })
+      // The merged client keeps the chosen client's Salesforce link, rename, edits and approvals, whatever its id
+      // becomes; the absorbed clients' go. Its plan is rebuilt now (regroup.ts).
+      const merged = await clientOfMember(db, target[0]!)
+      if (merged) {
+        await carryClientState(db, under, ids, merged)
+        clearSfCache()
+        await requestPlan(merged.id, by).catch(() => {})
+      }
+      return NextResponse.json({ ok: true, moved: list.length, client: merged?.id ?? null })
     }
     // Clients sharing a Salesforce account, merged into one client named as typed (Scott, 3 December 2026).
     if (body.op === 'sf-merge') {
@@ -400,10 +409,12 @@ export async function POST(req: Request) {
       // The merged client's id is its smallest account key, so it is found again by an account it holds.
       const merged = await clientOfMember(db, target[0]!)
       if (!merged) return bad('The clients were merged, but the merged client could not be found to name it.', 500)
+      await carryClientState(db, under, [...members.keys()], merged)
       if (merged.name !== name) await saveEdit(db, merged.id, 'name', 'client', { name, label: merged.name }, by, byName)
       // Merging confirms the Salesforce account they shared (Scott, 3 December 2026): set by hand, in the merger's name.
       clearSfCache()
       if (sfdcId) await linkSf(db, merged.id, merged.members, sfdcId, by, byName).catch(() => {})
+      await requestPlan(merged.id, by).catch(() => {})
       return NextResponse.json({ ok: true, client: merged.id, moved: list.length })
     }
     if (body.op === 'merge' || body.op === 'split') {
