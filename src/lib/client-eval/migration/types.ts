@@ -8,8 +8,11 @@ import type { Platform } from '../types'
 import type { SearchAlert, Tier } from '../tier-labels'
 import type { AccountType, CountryCode, Role, SetKey } from './catalog'
 
-/** 6 (3 December 2026): GPC category entitlements for brand clients' 360 restrictions; structured lifted restrictions. */
-export const PLAN_VERSION = 6
+/**
+ * 6 (3 December 2026): GPC category entitlements for brand clients' 360 restrictions; structured lifted restrictions.
+ * 7 (same day): Magnifier "access today" workspaces drop the categories the entitlement already holds.
+ */
+export const PLAN_VERSION = 7
 
 /** A choice and why it was made. */
 export interface Reasoned<T> {

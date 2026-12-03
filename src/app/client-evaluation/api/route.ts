@@ -401,9 +401,9 @@ export async function POST(req: Request) {
       const merged = await clientOfMember(db, target[0]!)
       if (!merged) return bad('The clients were merged, but the merged client could not be found to name it.', 500)
       if (merged.name !== name) await saveEdit(db, merged.id, 'name', 'client', { name, label: merged.name }, by, byName)
-      // Keep it on the Salesforce account they shared, if the merge lost the match (a hand link is kept by client).
+      // Merging confirms the Salesforce account they shared (Scott, 3 December 2026): set by hand, in the merger's name.
       clearSfCache()
-      if (sfdcId && !(await sfMatchFor(db, merged.id, null)).account) await linkSf(db, merged.id, merged.members, sfdcId, by, byName).catch(() => {})
+      if (sfdcId) await linkSf(db, merged.id, merged.members, sfdcId, by, byName).catch(() => {})
       return NextResponse.json({ ok: true, client: merged.id, moved: list.length })
     }
     if (body.op === 'merge' || body.op === 'split') {

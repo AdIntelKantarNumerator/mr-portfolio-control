@@ -688,6 +688,8 @@ function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number
     // same for every brand client whose 360 user sets are restricted to advertisers or categories: the advertisers
     // still become a workspace, a category restriction becomes the entitlement alone. Unless the account also has a
     // 360 user set restricted to no advertisers or categories: then it gets every category, and the workspaces still.
+    // Classic has no brand restrictions, so an unrestricted Classic account never opens it up: a restricted brand
+    // client with Classic too is restricted in Insights Studio (Scott, 3 December 2026). Only an open 360 user set does.
     const open360 = g.members.some((a) => a.ent.kind === '360' && !a.ent.filters.some((f) => ADV_CAT.test(f.type) && f.include.length))
     const magGranted = g.members.filter((a) => a.platform === 'magnifier').map((a) => [a, grants.get(a.key)] as const).filter((x): x is readonly [Legacy, MagnifierGrant] => !!x[1])
     const brand = g.type === 'brand_agency'
@@ -1302,7 +1304,9 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
         items.push({ entityType: g ? 139 : e, name, legacy: { platform: 'magnifier', list: x.label, id: name }, gpc: g ? { id: g.id, name: g.name, how: 'Followed by its ads (Taxonomy Comparison)' } : null })
       }
     }
-    const sets = setsOf(items, (i) => (/advertiser|product|brand/i.test(i.legacy.list) ? 'advertisers' : /market/i.test(i.legacy.list) ? 'markets' : 'categories'))
+    // Its categories are the account's GPC category entitlement when that was drawn from them: not a workspace too
+    // (Scott, 3 December 2026), as for 360.
+    const sets = setsOf(items, (i) => (/advertiser|product|brand/i.test(i.legacy.list) ? 'advertisers' : /market/i.test(i.legacy.list) ? 'markets' : 'categories')).filter((s) => !(s.set === 'categories' && entitledKeys.has(a.key)))
     for (const u of created) {
       const p = people.find((x) => x.key === u.key)
       if (p?.accounts.some((l) => l.platform === 'magnifier' && l.accountId === a.id && l.active)) addWs(account, sets, u, `Magnifier access today: ${a.name}`, "The account's Magnifier reports are limited to these today; the workspace keeps that focus while the account gets more.", a.name)
