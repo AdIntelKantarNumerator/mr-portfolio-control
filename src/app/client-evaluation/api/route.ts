@@ -19,6 +19,9 @@
  *   POST { op: 'split', member }              make an account its own client
  *   POST { op: 'move', member, withMember }   move one account to another client
  *   POST { op: 'group', clients, under }      put every account of these clients under another client
+ *   POST { op: 'sf-merge', clients, name, sfdcId }  merge clients sharing a Salesforce account into one, named
+ *   GET  ?op=team                             everyone on a Salesforce account team, for the client list's filter
+ *   GET  ?op=restrictions&member=<platform:account>  every item an account is restricted to today, live
  *   GET  ?op=clients&export=csv&…                         Salesforce Export: the filtered clients and their accounts
  *   GET  ?op=sf-migrations&from&to                        Salesforce Export: approved migrations (CSV)
  *   GET  ?op=sf-search&q / ?op=sf-clients&id               Salesforce accounts by name or id; the clients sharing one
@@ -50,13 +53,14 @@ import { liveProfiles } from '@/lib/client-eval/profiles'
 import { USAGE_FROM, usageMonths, videoAmpUsage } from '@/lib/client-eval/ratings-usage'
 import { liveSearches, mongoUrl } from '@/lib/client-eval/saved-searches'
 import { canRefreshHere, startRefresh } from '@/lib/client-eval/refresh'
-import { CLIENT_SORTS, type ClientSort, accountDetail, addOverride, addOverrides, clientMembers, clientPeople, listClients, sources } from '@/lib/client-eval/store'
+import { CLIENT_SORTS, type ClientSort, accountDetail, accountTeams, addOverride, addOverrides, clientMembers, clientOfMember, clientPeople, listClients, sources } from '@/lib/client-eval/store'
+import { restrictionsOf } from '@/lib/client-eval/restrictions'
 import { applyEdits, type EditKind } from '@/lib/client-eval/migration/edits'
 import { addReview, cleanEdit, EDIT_KINDS, readEdits, readReviews, revertEdit, saveEdit, type Section } from '@/lib/client-eval/migration/plan-edits'
 import { searchGpc } from '@/lib/client-eval/migration/gpc-search'
 import { SET_TYPE, type SetKey } from '@/lib/client-eval/migration/catalog'
 import { runSetupStep, SETUP_STEPS } from '@/lib/client-eval/migration/setup-steps'
-import { clientsOfSf, linkSf, searchSf, sfForMembers, sfMatchFor, unlinkSf } from '@/lib/client-eval/salesforce'
+import { clearSfCache, clientsOfSf, linkSf, searchSf, sfForMembers, sfMatchFor, unlinkSf } from '@/lib/client-eval/salesforce'
 import { clientsCsv, migrationsCsv } from '@/lib/client-eval/sf-exports'
 import { sfAiSource, sfSource, startSfAiMatch, startSfRefresh } from '@/lib/client-eval/sf-refresh'
 import { rejectSfAi } from '@/lib/client-eval/sf-ai-match'
@@ -107,6 +111,8 @@ export async function GET(req: Request) {
         canada: u.get('canada') === '1',
         // Salesforce: clients with an account, or without (Scott, 2 December 2026).
         sf: u.get('sf') === 'matched' || u.get('sf') === 'unmatched' || u.get('sf') === 'ai' ? (u.get('sf') as 'matched' | 'unmatched' | 'ai') : undefined,
+        // Someone on the Salesforce account team (Scott, 3 December 2026).
+        team: (u.get('team') ?? '').slice(0, 200) || undefined,
       } as const
       // Salesforce Exports: the client list as filtered, every account under each client (CSV).
       if (u.get('export') === 'csv') {
@@ -120,6 +126,13 @@ export async function GET(req: Request) {
         return NextResponse.json({ total: r.total, clients: r.rows.slice(0, EXPORT_MAX).map((c) => ({ id: c.id, name: c.name })) })
       }
       return NextResponse.json(await listClients(db, { ...filter, offset: Math.max(0, Number(u.get('offset')) || 0), limit: 100 }))
+    }
+    if (op === 'team') return NextResponse.json({ team: await accountTeams(db) })
+    // Every item a legacy account is restricted to today, read live (the plan lists only the first few).
+    if (op === 'restrictions') {
+      const member = u.get('member') ?? ''
+      if (!parseMember(member)) return bad('Unknown account.')
+      return NextResponse.json(await restrictionsOf(member))
     }
     if (op === 'account') {
       const key = u.get('key') ?? ''
@@ -251,6 +264,7 @@ export async function POST(req: Request) {
     step?: unknown
     sfdcId?: unknown
     limit?: unknown
+    name?: unknown
   }
   const by = who.email || who.name || null
   const byName = who.name || who.email || null
@@ -364,6 +378,33 @@ export async function POST(req: Request) {
       for (const id of ids) for (const m of (await clientMembers(db, id)) ?? []) if (!target.includes(m)) list.push({ kind: 'merge', member: m, withMember: target[0]!, by })
       await addOverrides(db, list)
       return NextResponse.json({ ok: true, moved: list.length })
+    }
+    // Clients sharing a Salesforce account, merged into one client named as typed (Scott, 3 December 2026).
+    if (body.op === 'sf-merge') {
+      const ids = [...new Set(Array.isArray(body.clients) ? body.clients.filter((x): x is string => typeof x === 'string' && x.length <= 300) : [])].slice(0, 300)
+      const name = typeof body.name === 'string' ? body.name.replace(/\s+/g, ' ').trim().slice(0, 120) : ''
+      const sfdcId = typeof body.sfdcId === 'string' ? body.sfdcId.slice(0, 18) : ''
+      if (ids.length < 2) return bad('Tick at least two clients to merge.')
+      if (!name) return bad('Give the merged client a name.')
+      const members = new Map<string, string[]>()
+      for (const id of ids) {
+        const m = await clientMembers(db, id)
+        if (!m?.length) return bad('One of those clients is no longer in the list. Reload and try again.')
+        members.set(id, m)
+      }
+      // Under the client with the most accounts; the others' accounts join it.
+      const [under, target] = [...members].sort((a, b) => b[1].length - a[1].length)[0]!
+      const list: Array<{ kind: 'merge'; member: string; withMember: string; by: string | null }> = []
+      for (const [id, ms] of members) if (id !== under) for (const m of ms) if (!target.includes(m)) list.push({ kind: 'merge', member: m, withMember: target[0]!, by })
+      await addOverrides(db, list)
+      // The merged client's id is its smallest account key, so it is found again by an account it holds.
+      const merged = await clientOfMember(db, target[0]!)
+      if (!merged) return bad('The clients were merged, but the merged client could not be found to name it.', 500)
+      if (merged.name !== name) await saveEdit(db, merged.id, 'name', 'client', { name, label: merged.name }, by, byName)
+      // Keep it on the Salesforce account they shared, if the merge lost the match (a hand link is kept by client).
+      clearSfCache()
+      if (sfdcId && !(await sfMatchFor(db, merged.id, null)).account) await linkSf(db, merged.id, merged.members, sfdcId, by, byName).catch(() => {})
+      return NextResponse.json({ ok: true, client: merged.id, moved: list.length })
     }
     if (body.op === 'merge' || body.op === 'split') {
       const member = String(body.member ?? '')

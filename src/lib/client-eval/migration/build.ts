@@ -26,7 +26,7 @@ import { chunks, q360, reportsForUsers, specsFor } from '@/lib/import360/source'
 import { describe as describe360 } from '@/lib/import360/decode'
 import { reportPhase } from './report-phases'
 import { completeJson } from '@/lib/llm'
-import { dbxAdvertiserSummary, dbxCategorySummary, dbxGpcNameMatches, dbxMergedEntities, dbxTaxonomyTree, dbxVx2CategoryShares } from '@/lib/taxonomy-dbx'
+import { dbxAdvertiserSummary, dbxCategorySummary, dbxGpcNameMatches, dbxMergedEntities, dbxTaxonomyTree, dbxVx1CategoryShares, dbxVx2CategoryShares } from '@/lib/taxonomy-dbx'
 import { MONTHS } from '@/lib/taxonomy-rules'
 import { connectMagnifier, magnifierConfig } from '../load-magnifier'
 import { parseRel } from '../rel'
@@ -454,6 +454,74 @@ async function magnifierGrants(members: Legacy[], progress: PlanProgress, notes:
   return out
 }
 
+/**
+ * The same grant for 360 (Scott, 3 December 2026): a brand client whose 360 user set is restricted to advertisers or
+ * categories keeps a GPC category restriction, as Magnifier clients do: a restricted category grants the GPC
+ * categories holding a quarter of its spend (whatever it spent), a restricted advertiser the GPC categories holding a
+ * quarter of its spend if it spent enough to judge. Holding companies' accounts are converted the same way.
+ *
+ * What each id grants is kept in ce_gpc_matches (kind grant360) for every plan to reuse; a light plan reads only
+ * what is kept, and counts the rest as not followed yet.
+ */
+interface Grant360 extends MagnifierGrant {
+  /** Restricted to advertisers (kept as a workspace too), and to categories (the entitlement replaces the workspace). */
+  advertisers: boolean
+  categories360: boolean
+  /** Restricted items not followed into GPC: light plans, or 360 levels the follow cannot read (industry, industry group). */
+  unfollowed: number
+}
+
+const ADV_E = [100, 101, 102, 118, 139]
+const CAT_E = [103, 104, 105, 107, 135]
+
+async function grants360(d: Database, filters: Map<number, RawItem[]>, depth: 'full' | 'light', progress: PlanProgress, notes: string[]): Promise<Map<string, Grant360>> {
+  const out = new Map<string, Grant360>()
+  const idsOf = (items: RawItem[]) => items.map((r) => (ADV_E.includes(r.e) ? ADV_ID(r.e, r.id) : CAT_ID(r.e, r.id)))
+  const all = [...new Set([...filters.values()].flatMap((items) => idsOf(items.filter((r) => ADV_E.includes(r.e) || CAT_E.includes(r.e)))).filter((x): x is string => !!x))]
+  const known = new Map<string, string[] | null>(await readMatches<string[]>(d, 'grant360', all))
+  const follow = all.filter((id) => !known.has(id))
+  if (follow.length && depth === 'full') {
+    await progress(`Following ${follow.length} restricted 360 advertisers and categories into GPC categories`)
+    try {
+      const cats = follow.filter((id) => id.startsWith('C'))
+      const advs = follow.filter((id) => !id.startsWith('C'))
+      const shares = new Map<string, Array<{ category: string; spend: number }>>()
+      for (let i = 0; i < advs.length; i += FOLLOW_BATCH) for (const [k, v] of await within(FOLLOW_LIMIT, 'Following restricted advertisers', () => dbxVx1CategoryShares(advs.slice(i, i + FOLLOW_BATCH)))) shares.set(k, v)
+      for (let i = 0; i < cats.length; i += CATEGORY_BATCH)
+        for (const [k, rows] of await within(FOLLOW_LIMIT, 'Following restricted categories', () => dbxCategorySummary(cats.slice(i, i + CATEGORY_BATCH)))) {
+          const by = new Map<string, number>()
+          for (const r of rows) if (r.category) by.set(r.category, (by.get(r.category) ?? 0) + r.spend)
+          shares.set(k, [...by].map(([category, spend]) => ({ category, spend })))
+        }
+      for (const id of follow) {
+        const rows = shares.get(id) ?? []
+        const total = rows.reduce((s, r) => s + r.spend, 0)
+        const enough = id.startsWith('C') ? total > 0 : total >= GRANT_MIN_SPEND
+        known.set(id, enough ? rows.filter((r) => r.spend / total >= GRANT_SHARE).map((r) => r.category) : [])
+      }
+      await saveMatches(d, 'grant360', follow.map((id) => [id, known.get(id) ?? []]))
+    } catch (err) {
+      notes.push(`360's restricted advertisers and categories could not be followed into GPC categories: ${(err as Error).message}`.slice(0, 200))
+    }
+  }
+  for (const [set, items] of filters) {
+    const restricted = items.filter((r) => ADV_E.includes(r.e) || CAT_E.includes(r.e))
+    if (!restricted.length) continue
+    const ids = idsOf(restricted)
+    const cats = new Set<string>()
+    let weak = 0
+    let unfollowed = 0
+    for (const id of ids) {
+      const g = id ? known.get(id) : undefined
+      if (g === undefined) unfollowed++
+      else if (!g?.length) weak++
+      else g.forEach((c) => cats.add(c))
+    }
+    out.set(`360:${set}`, { categories: [...cats].sort(), items: restricted.length, weak, unfollowed, advertisers: restricted.some((r) => ADV_E.includes(r.e)), categories360: restricted.some((r) => CAT_E.includes(r.e)) })
+  }
+  return out
+}
+
 /** Offline reports since this day count (Scott, 24 November 2026: someone downloaded one in 2026). */
 const OFFLINE_SINCE = '2026-01-01'
 const OUR_DOMAINS = /@(mediaradar|vivvix|kantar|competitrack)\./i
@@ -495,7 +563,7 @@ async function offlineByAccount(d: Database, groups: Group[], people: PersonRow[
   return out
 }
 
-function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number; videoamp: number }> | null, grants: Map<string, MagnifierGrant>, rules: ReturnType<typeof planPackages>): PlanAccount {
+function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number; videoamp: number }> | null, grants: Map<string, MagnifierGrant>, rules: ReturnType<typeof planPackages>, grants360: Map<string, Grant360>): PlanAccount {
   const feats = features(g.members)
   const has = (re: RegExp) => feats.find((f) => re.test(f))
   const packages: PlanAccount['packages'] = []
@@ -566,49 +634,82 @@ function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number
     g.members.some((a) => a.ent.kind === '360' && !!a.ent.media && a.ent.media.include.some((m) => /canadian/i.test(m)))
   if (canada) countries.push({ code: 'CA' as CountryCode, name: COUNTRIES.CA, why: 'Has Canadian data today.' })
 
-  const widened: string[] = []
+  // Restrictions today, per legacy account and type; `removed` lists the ones the entitlement does not carry, with
+  // the account key so every item can be listed (Scott, 3 December 2026: "a way to list ALL of the items").
+  const ADV_CAT = /advertiser|brand|product|parent|subsidiar|categor|industr|major/i
+  const today: Array<{ key: string; platform: 'magnifier' | '360'; account: string; type: string; items: string[]; total: number; advCat: boolean }> = []
   for (const a of g.members) {
     const e = a.ent
     if (e.kind === '360')
       for (const f of e.filters.filter((x) => !/submedia|^media|time|data tables/i.test(x.type) && x.include.length))
-        widened.push(`${a.name} (360): ${f.type} limited to ${f.include.slice(0, 3).join(', ')}${f.count > 3 ? ` and ${f.count - 3} more` : ''}`)
+        today.push({ key: a.key, platform: '360', account: a.name, type: f.type, items: f.include, total: f.count, advCat: ADV_CAT.test(f.type) })
     if (e.kind === 'magnifier')
-      for (const x of e.access.filter((y) => !/countr|flag/i.test(y.label)))
-        widened.push(`${a.name} (Magnifier): ${x.label} limited to ${x.items.slice(0, 3).join(', ')}${x.total > 3 ? ` and ${x.total - 3} more` : ''}`)
+      for (const x of e.access.filter((y) => !/countr|flag/i.test(y.label))) today.push({ key: a.key, platform: 'magnifier', account: a.name, type: x.label, items: x.items, total: x.total, advCat: ADV_CAT.test(x.label) })
   }
-  // Holding companies keep their restrictions on the account itself: nothing is lifted.
+  // Which of today's restrictions become the GPC category entitlement instead of being lifted.
+  const carried = new Set<string>()
+  const keep = (key: string, advCatOnly = true) => today.forEach((t, k) => t.key === key && (!advCatOnly || t.advCat) && carried.add(String(k)))
   let limits: PlanAccount['coverage']['limits']
   let limitsWhy: string | undefined
+  const entitled: string[] = []
+  const g360 = g.members.filter((a) => a.platform === '360').map((a) => [a, grants360.get(a.key)] as const)
+  const gpcLimit = (cats: string[]) => ({ label: 'GPC categories', items: cats, total: cats.length })
   if (g.keepLimits) {
+    // Holding companies keep their restrictions on the account itself: nothing is lifted. Advertisers and categories
+    // become the GPC categories they grant (Scott, 3 December 2026: "everything for the new/target entitlements should
+    // be GPC based"); markets, properties and the rest stay as they are.
     limits = []
+    const cats = new Set<string>()
     for (const a of g.members) {
       const e = a.ent
-      if (e.kind === '360') for (const f of e.filters.filter((x) => !/submedia|^media|time|data tables/i.test(x.type) && x.include.length)) limits.push({ label: f.type, items: f.include.slice(0, 60), total: f.count })
+      if (e.kind === '360') {
+        const grant = grants360.get(a.key)
+        if (grant?.categories.length) {
+          grant.categories.forEach((c) => cats.add(c))
+          entitled.push(a.key)
+        }
+        for (const f of e.filters.filter((x) => !/submedia|^media|time|data tables/i.test(x.type) && x.include.length && !(grant?.categories.length && ADV_CAT.test(x.type))))
+          limits.push({ label: `${f.type} (360)`, items: f.include, total: f.count })
+      }
       if (e.kind === 'magnifier') {
         // Magnifier's advertisers and categories become the GPC categories they grant, as everywhere else.
         const grant = grants.get(a.key)
-        if (grant?.categories.length) limits.push({ label: 'GPC categories', items: grant.categories.slice(0, 60), total: grant.categories.length })
-        else for (const x of e.access.filter((y) => !/countr|flag/i.test(y.label))) limits.push({ label: x.label, items: x.items.slice(0, 60), total: x.total })
+        if (grant?.categories.length) {
+          grant.categories.forEach((c) => cats.add(c))
+          entitled.push(a.key)
+        } else for (const x of e.access.filter((y) => !/countr|flag/i.test(y.label))) limits.push({ label: `${x.label} (Magnifier)`, items: x.items, total: x.total })
       }
     }
-    widened.length = 0
+    if (cats.size) limits.unshift(gpcLimit([...cats].sort()))
+    g.members.forEach((a) => keep(a.key, false))
   } else {
     // A Magnifier account limited to advertisers or categories is entitled to the GPC categories they grant; its
-    // users get workspaces limited to the advertisers themselves. Unless the account also has a 360 user set limited
-    // to no advertisers or categories: then it gets every category, and the Magnifier workspaces still (Scott,
-    // 25 November 2026).
-    const open360 = g.members.some((a) => a.ent.kind === '360' && !a.ent.filters.some((f) => /advertiser|brand|product|parent|subsidiar|categor|industr|major/i.test(f.type) && f.include.length))
-    const granted = g.members.filter((a) => a.platform === 'magnifier').map((a) => grants.get(a.key)).filter((x): x is MagnifierGrant => !!x)
-    const cats = [...new Set(granted.flatMap((x) => x.categories))].sort()
+    // users get workspaces limited to the advertisers themselves (Scott, 25 November 2026). Since 3 December 2026 the
+    // same for every brand client whose 360 user sets are restricted to advertisers or categories: the advertisers
+    // still become a workspace, a category restriction becomes the entitlement alone. Unless the account also has a
+    // 360 user set restricted to no advertisers or categories: then it gets every category, and the workspaces still.
+    const open360 = g.members.some((a) => a.ent.kind === '360' && !a.ent.filters.some((f) => ADV_CAT.test(f.type) && f.include.length))
+    const magGranted = g.members.filter((a) => a.platform === 'magnifier').map((a) => [a, grants.get(a.key)] as const).filter((x): x is readonly [Legacy, MagnifierGrant] => !!x[1])
+    const brand = g.type === 'brand_agency'
+    const granted360 = brand ? g360.filter((x): x is readonly [Legacy, Grant360] => !!x[1]?.categories.length) : []
+    const cats = [...new Set([...magGranted, ...granted360].flatMap(([, x]) => x.categories))].sort()
     if (!open360 && cats.length) {
-      limits = [{ label: 'GPC categories', items: cats.slice(0, 60), total: cats.length }]
-      // What Magnifier limited is now a category entitlement, not a lifted restriction.
-      for (let k = widened.length - 1; k >= 0; k--) if (widened[k]!.includes('(Magnifier):')) widened.splice(k, 1)
-      const items = granted.reduce((s, x) => s + x.items, 0)
-      const weak = granted.reduce((s, x) => s + x.weak, 0)
-      limitsWhy = `The GPC categories covering its ${items} Magnifier advertisers and categories: each grants the categories holding a quarter of its spend${weak ? `; ${weak} spent too little to grant one and stay in the users' workspaces` : ''}.`
+      limits = [gpcLimit(cats)]
+      for (const [a] of [...magGranted, ...granted360]) {
+        keep(a.key)
+        entitled.push(a.key)
+      }
+      const parts: string[] = []
+      const items = (xs: ReadonlyArray<readonly [Legacy, MagnifierGrant]>) => xs.reduce((s, [, x]) => s + x.items, 0)
+      if (magGranted.length) parts.push(`${items(magGranted)} Magnifier advertisers and categories`)
+      if (granted360.length) parts.push(`${items(granted360)} 360 advertisers and categories`)
+      const weak = [...magGranted, ...granted360].reduce((s, [, x]) => s + x.weak, 0)
+      const unfollowed = granted360.reduce((s, [, x]) => s + x.unfollowed, 0)
+      limitsWhy = `The GPC categories covering its ${parts.join(' and ')}: each grants the categories holding a quarter of its spend${weak ? `; ${weak} spent too little to grant one and stay in the users' workspaces` : ''}${unfollowed ? `; ${unfollowed} not followed yet (a full plan follows them)` : ''}.`
     }
   }
+  const removed = today.filter((_, k) => !carried.has(String(k))).map(({ key, platform, account, type, items, total }) => ({ key, platform, account, type, items: items.slice(0, 3), total }))
+  const widened = removed.map((r) => `${r.account} (${r.platform === '360' ? '360' : 'Magnifier'}): ${r.type} limited to ${r.items.join(', ')}${r.total > r.items.length ? ` and ${r.total - r.items.length} more` : ''}`)
 
   return {
     key: `A${i + 1}`,
@@ -618,7 +719,7 @@ function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number
     why: g.why,
     contract: { lookbackYears: lookback, includePreliminary },
     packages,
-    coverage: { media, withheld, countries, widened: widened.slice(0, 40), ...(limits ? { limits } : {}), ...(limitsWhy ? { limitsWhy } : {}) },
+    coverage: { media, withheld, countries, widened: widened.slice(0, 40), removed: removed.slice(0, 40), ...(limits ? { limits } : {}), ...(limitsWhy ? { limitsWhy } : {}), ...(entitled.length ? { entitled } : {}) },
     seats: 0,
   }
 }
@@ -1068,7 +1169,23 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
     return own.length ? own : listRows
   }
   const rulesOf = groups.map((g) => planPackages(rowsOf(g).map((r) => r.account), g.members.map((a) => a.platform)))
-  const accounts = groups.map((g, i) => accountPlan(g, i, ratings, grants, rulesOf[i]!))
+  // 360 user sets' restrictions: the GPC category entitlement (grants360) and the shared workspaces below.
+  let filters = new Map<number, RawItem[]>()
+  try {
+    if (sets360.length) filters = await filterItems(sets360)
+  } catch (err) {
+    notes.push(`360 restrictions could not be read: ${(err as Error).message}`.slice(0, 200))
+  }
+  const g360 = await grants360(d, filters, opts.depth, progress, notes)
+  const accounts = groups.map((g, i) => accountPlan(g, i, ratings, grants, rulesOf[i]!, g360))
+  const entitledKeys = new Set(accounts.flatMap((a) => a.coverage.entitled ?? []))
+  // A light plan reads only the grants other plans already followed: say when some were not.
+  const unfollowed = groups
+    .filter((g) => g.type === 'brand_agency' || g.keepLimits)
+    .flatMap((g) => g.members)
+    .filter((a) => !entitledKeys.has(a.key) && (g360.get(a.key)?.unfollowed ?? 0) > 0)
+  if (unfollowed.length)
+    notes.push(`${unfollowed.map((a) => a.name).slice(0, 3).join(', ')}${unfollowed.length > 3 ? ` and ${unfollowed.length - 3} more` : ''}: 360 advertiser and category restrictions become GPC category entitlements once followed into GPC; Rebuild for a full plan to see them.`)
 
   const users = usersPlan(people, accounts, now)
   for (const a of accounts) a.seats = users.filter((u) => u.create.value && u.account === a.key).length
@@ -1079,12 +1196,10 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   const usrOf = new Map<number, PlanUser>()
   for (const u of created) for (const l of people.find((p) => p.key === u.key)?.accounts ?? []) if (l.platform === '360' && l.active) usrOf.set(Number(l.userId), u)
   let profiles = new Map<number, Profile[]>()
-  let filters = new Map<number, RawItem[]>()
   try {
     if (usrOf.size) profiles = await profileItems([...usrOf.keys()])
-    if (sets360.length) filters = await filterItems(sets360)
   } catch (err) {
-    notes.push(`360 profiles or restrictions could not be read: ${(err as Error).message}`.slice(0, 200))
+    notes.push(`360 profiles could not be read: ${(err as Error).message}`.slice(0, 200))
   }
   // Name every 360 item once.
   const want = new Map<number, Set<number>>()
@@ -1156,8 +1271,12 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
     const account = accountOfLegacy.get(`360:${set}`)
     if (!account) continue
     const legacyName = legacy.find((a) => a.key === `360:${set}`)?.name ?? `360 user set ${set}`
-    // "* TOTAL US" sits beside a station's market in 360: it is not a market to keep.
-    const own = items.map((r) => item360(r, names, matcher, 'Access today')).filter((i) => !(i.entityType === 500 && /^\*\s*total/i.test(i.name)))
+    // "* TOTAL US" sits beside a station's market in 360: it is not a market to keep. A category restriction that
+    // became the account's GPC category entitlement is not a workspace too (Scott, 3 December 2026); advertisers are.
+    const own = items
+      .filter((r) => !(entitledKeys.has(`360:${set}`) && CAT_E.includes(r.e)))
+      .map((r) => item360(r, names, matcher, 'Access today'))
+      .filter((i) => !(i.entityType === 500 && /^\*\s*total/i.test(i.name)))
     const sets = setsOf(own, (i) => items.find((r) => String(r.id) === i.legacy.id)?.set ?? 'advertisers')
     const marketWs = mode === 'markets' && sets.some((s) => s.set === 'markets')
     for (const [usr, u] of usrOf) {

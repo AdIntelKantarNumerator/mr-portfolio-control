@@ -25,10 +25,10 @@ const LIST_CAP = 40
 const SUBMEDIA = 300
 const MEDIA = 301
 /** Restrictions not shown: data tables and time. */
-const HIDDEN = [63, 700]
+export const HIDDEN = [63, 700]
 
 /** 360's own names for the restricted entity types are internal ("adtable", "time"); these read better. */
-const TYPE_LABEL: Record<number, string> = { 63: 'Data tables', 300: 'Submedia', 500: 'Markets', 700: 'Time', 102: 'Parents', 103: 'Categories', 135: 'Subcategories', 118: 'Advertisers', 139: 'Brands', 373: 'Properties' }
+export const TYPE_LABEL: Record<number, string> = { 63: 'Data tables', 300: 'Submedia', 500: 'Markets', 700: 'Time', 102: 'Parents', 103: 'Categories', 135: 'Subcategories', 118: 'Advertisers', 139: 'Brands', 373: 'Properties' }
 
 /**
  * A user set is active when its own flag is on and so is its license group's

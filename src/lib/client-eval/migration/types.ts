@@ -8,7 +8,8 @@ import type { Platform } from '../types'
 import type { SearchAlert, Tier } from '../tier-labels'
 import type { AccountType, CountryCode, Role, SetKey } from './catalog'
 
-export const PLAN_VERSION = 5
+/** 6 (3 December 2026): GPC category entitlements for brand clients' 360 restrictions; structured lifted restrictions. */
+export const PLAN_VERSION = 6
 
 /** A choice and why it was made. */
 export interface Reasoned<T> {
@@ -44,6 +45,13 @@ export interface PlanAccount {
     countries: Array<{ code: CountryCode; name: string; why: string }>
     /** Restrictions today that the plan does not carry into the entitlement (they become workspaces). */
     widened: string[]
+    /**
+     * The same, structured (3 December 2026): the legacy account ("platform:id"), the restriction, its first items and
+     * how many; the page lists every item on request (op=restrictions). Absent on older plans.
+     */
+    removed?: Array<{ key: string; platform: Platform; account: string; type: string; items: string[]; total: number }>
+    /** Legacy accounts whose advertiser and category restrictions became the GPC category entitlement. */
+    entitled?: string[]
     /**
      * Restrictions kept on the entitlement (agency holding companies): the account sees only these advertisers
      * and categories in Insights Studio, Creative Intel included.

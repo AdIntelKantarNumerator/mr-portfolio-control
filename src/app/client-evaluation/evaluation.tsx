@@ -378,6 +378,8 @@ export function ClientEvaluation({ contact }: { contact: string }) {
   const [noCanada, setNoCanada] = useState(true)
   // Salesforce: with or without a matched account (Scott, 2 December 2026).
   const [sfFilter, setSfFilter] = useState('all')
+  // Anyone on the Salesforce account team (Scott, 3 December 2026: "see just what impacts them").
+  const [team, setTeam] = useState('')
   const [rows, setRows] = useState<ClientRow[]>([])
   const [total, setTotal] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -397,7 +399,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
   const push = (p: Popup) => setStack((s) => [...s, p])
   const pop = () => setStack((s) => s.slice(0, -1))
 
-  const params = useMemo(() => ({ op: 'clients', q, platform, sort, dir, active: active ? '1' : '0', internal: internal ? '1' : '0', canada: noCanada ? '0' : '1', sf: sfFilter }), [q, platform, sort, dir, active, internal, noCanada, sfFilter])
+  const params = useMemo(() => ({ op: 'clients', q, platform, sort, dir, active: active ? '1' : '0', internal: internal ? '1' : '0', canada: noCanada ? '0' : '1', sf: sfFilter, team }), [q, platform, sort, dir, active, internal, noCanada, sfFilter, team])
   useEffect(() => {
     let live = true
     const t = setTimeout(async () => {
@@ -472,6 +474,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
           <option value="unmatched">No Salesforce match</option>
           <option value="ai">Best guesses (AI) to check</option>
         </select>
+        <TeamFilter value={team} onChange={setTeam} />
         <label className="ce-tick">
           <input id="ce-active" type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active only
         </label>
@@ -719,7 +722,7 @@ export function ClientEvaluation({ contact }: { contact: string }) {
       {top?.kind === 'mreports' ? <MagnifierReportsPopup k={top.accountKey} who={top.who} onClose={pop} /> : null}
       {top?.kind === 'reports' ? <ReportsPopup usrId={top.usrId} who={top.who} onClose={pop} onReport={(key) => push({ kind: 'report', key })} /> : null}
       {top?.kind === 'report' ? <ReportPopup k={top.key} onClose={pop} /> : null}
-      {top?.kind === 'sf-shared' ? <SfSharedPopup sfdcId={top.sfdcId} name={top.name} onClose={pop} /> : null}
+      {top?.kind === 'sf-shared' ? <SfSharedPopup sfdcId={top.sfdcId} name={top.name} onClose={pop} onMerged={reload} /> : null}
       {top?.kind === 'sf-exports' ? <SfExportsPopup params={params} total={total} onClose={pop} /> : null}
       {top?.kind === 'merge' ? (
         <ClientPickPopup
@@ -1344,12 +1347,18 @@ function PlanBody({ plan, tab, ctx, salesforce, sf }: { plan: MigrationPlan; tab
                     <h5 title={a.coverage.limitsWhy ?? undefined}>
                       <TileIcon kind={/advertiser|brand|product|parent/i.test(l.label) ? 'advertiser' : /market/i.test(l.label) ? 'market' : /propert|publisher/i.test(l.label) ? 'property' : 'category'} /> {l.label} <span className="ce-muted">{n(l.total)}</span>
                     </h5>
+                    {a.coverage.limitsWhy && /GPC/.test(l.label) ? <div className="ce-muted ce-sm">{a.coverage.limitsWhy}</div> : null}
                     <ul className="ce-tile-list">
                       {l.items.map((x) => (
                         <li key={x}>{x}</li>
                       ))}
                     </ul>
-                    {l.total > l.items.length ? <div className="ce-muted ce-sm">and {n(l.total - l.items.length)} more</div> : null}
+                    {l.total > l.items.length ? (
+                      <div className="ce-muted ce-sm">
+                        and {n(l.total - l.items.length)} more{' '}
+                        {a.from.length === 1 ? <AllItems member={a.from[0]!.key} account={a.from[0]!.name} label="See all" /> : null}
+                      </div>
+                    ) : null}
                   </div>
                 ))}
               </div>
@@ -1359,11 +1368,36 @@ function PlanBody({ plan, tab, ctx, salesforce, sf }: { plan: MigrationPlan; tab
                     {restrictionLabel(a.coverage.widened)}
                   </summary>
                   <div className="ce-sm ce-muted">The account sees everything; workspaces keep each user&apos;s focus. What they had:</div>
-                  <ul className="ce-tile-list">
-                    {a.coverage.widened.map((w, i) => (
-                      <li key={i}>{w}</li>
-                    ))}
-                  </ul>
+                  {a.coverage.removed?.length ? (
+                    <ul className="ce-tile-list">
+                      {a.coverage.removed.map((r, i) => (
+                        <li key={i}>
+                          {r.account} ({PLATFORM_LABEL[r.platform]}): {r.type} limited to {r.items.join(', ')}
+                          {r.total > r.items.length ? ` and ${n(r.total - r.items.length)} more` : ''}{' '}
+                          <AllItems member={r.key} account={r.account} label={r.total > r.items.length ? `See all ${n(r.total)}` : 'See all'} />
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <>
+                      <ul className="ce-tile-list">
+                        {a.coverage.widened.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                      <div className="ce-sm">
+                        Every item:{' '}
+                        {a.from
+                          .filter((f) => f.platform !== 'classic')
+                          .map((f, i) => (
+                            <span key={f.key}>
+                              {i ? ' · ' : ''}
+                              <AllItems member={f.key} account={f.name} label={f.name} />
+                            </span>
+                          ))}
+                      </div>
+                    </>
+                  )}
                 </details>
               ) : null}
             </div>
@@ -3817,35 +3851,169 @@ ${sf.ai.why ?? ''}`}>
   )
 }
 
-/** The clients that have this Salesforce account. */
-function SfSharedPopup({ sfdcId, name, onClose }: { sfdcId: string; name: string; onClose: () => void }) {
+/** The client list's account-team filter: anyone on a client's Salesforce account team, in any role. */
+function TeamFilter({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [team, setTeam] = useState<Array<{ name: string; roles: string[]; clients: number }>>([])
+  useEffect(() => {
+    get<{ team: typeof team }>({ op: 'team' })
+      .then((r) => setTeam(r.team))
+      .catch(() => {})
+  }, [])
+  return (
+    <select id="ce-team" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Account team" title="Clients whose Salesforce account team includes this person, in any role">
+      <option value="">Account team: anyone</option>
+      {team.map((p) => (
+        <option key={p.name} value={p.name}>
+          {p.name} ({n(p.clients)})
+        </option>
+      ))}
+    </select>
+  )
+}
+
+/** The clients that have this Salesforce account; tick some or all to merge them into one client (3 December 2026). */
+function SfSharedPopup({ sfdcId, name, onClose, onMerged }: { sfdcId: string; name: string; onClose: () => void; onMerged?: () => void }) {
   const [list, setList] = useState<Array<{ id: string; name: string; how: SfMatch['how'] }> | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  const [mergedName, setMergedName] = useState(name)
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState<string | null>(null)
   useEffect(() => {
     get<{ clients: Array<{ id: string; name: string; how: SfMatch['how'] }> }>({ op: 'sf-clients', id: sfdcId })
       .then((r) => setList(r.clients))
       .catch((e: Error) => setError(e.message))
   }, [sfdcId])
+  const tick = (id: string, on: boolean) =>
+    setTicked((s) => {
+      const next = new Set(s)
+      if (on) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  async function merge() {
+    setBusy(true)
+    setError(null)
+    try {
+      await post({ op: 'sf-merge', clients: [...ticked], name: mergedName, sfdcId })
+      setDone(`Merged ${ticked.size} clients into ${mergedName.trim()}.`)
+      setTicked(new Set())
+      const r = await get<{ clients: Array<{ id: string; name: string; how: SfMatch['how'] }> }>({ op: 'sf-clients', id: sfdcId })
+      setList(r.clients)
+      onMerged?.()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const all = !!list?.length && list.every((c) => ticked.has(c.id))
   return (
     <Modal title={`Clients with ${name}`} onClose={onClose}>
       <div className="ce-pop">
         <p className="ce-muted ce-sm">
-          Salesforce account <code>{sfdcId}</code>. More than one client has it: group them under one client, or set the right account on the others.
+          Salesforce account <code>{sfdcId}</code>. More than one client has it: tick the ones to merge into one client, or set the right account on the others.
         </p>
         {error ? <p className="mr-said mr-bad">{error}</p> : null}
+        {done ? <p className="mr-said">{done}</p> : null}
         {!list ? (
           <p className="ce-muted">Loading…</p>
         ) : (
-          <ul className="ce-tile-list">
-            {list.map((c) => (
-              <li key={c.id}>
-                <b>{c.name}</b> <span className="ce-muted ce-sm">{c.how === 'edited' ? 'set by hand' : 'matched'}</span>
-              </li>
-            ))}
-          </ul>
+          <>
+            {list.length > 1 ? (
+              <label className="ce-tick ce-sm">
+                <input type="checkbox" checked={all} onChange={(e) => setTicked(e.target.checked ? new Set(list.map((c) => c.id)) : new Set())} /> All {list.length}
+              </label>
+            ) : null}
+            <ul className="ce-tile-list ce-sf-merge-list">
+              {list.map((c) => (
+                <li key={c.id}>
+                  <label className="ce-tick">
+                    <input type="checkbox" checked={ticked.has(c.id)} onChange={(e) => tick(c.id, e.target.checked)} /> <b>{c.name}</b>{' '}
+                    <span className="ce-muted ce-sm">{c.how === 'edited' ? 'set by hand' : c.how === 'ai' ? 'best guess' : 'matched'}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            {ticked.size >= 2 ? (
+              <div className="ce-sf-merge">
+                <label className="ce-sm" htmlFor="ce-merged-name">
+                  Merged client name
+                </label>
+                <input id="ce-merged-name" value={mergedName} onChange={(e) => setMergedName(e.target.value)} maxLength={120} />
+                <button type="button" className="btn btn-primary ce-sm" disabled={busy || !mergedName.trim()} onClick={() => void merge()} title="Every account of the ticked clients becomes one client, kept through refreshes; its Migration Plan is rebuilt">
+                  {busy ? 'Merging…' : `Merge ${ticked.size} clients`}
+                </button>
+              </div>
+            ) : list.length > 1 ? (
+              <p className="ce-muted ce-sm">Tick two or more to merge them.</p>
+            ) : null}
+          </>
         )}
       </div>
     </Modal>
+  )
+}
+
+/** Every item a legacy account is restricted to today, read live (3 December 2026: the plan lists only a few). */
+function RestrictionsPopup({ member, account, onClose }: { member: string; account: string; onClose: () => void }) {
+  const [data, setData] = useState<{ lists: Array<{ type: string; items: string[] }>; note: string | null } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [q, setQ] = useState('')
+  useEffect(() => {
+    get<NonNullable<typeof data>>({ op: 'restrictions', member })
+      .then(setData)
+      .catch((e: Error) => setError(e.message))
+  }, [member])
+  const needle = q.trim().toLowerCase()
+  const csv = data ? ['Restriction,Item', ...data.lists.flatMap((l) => l.items.map((i) => `${csvField(l.type)},${csvField(i)}`))].join('\r\n') : ''
+  return (
+    <Modal title={`${account}: restricted to today`} onClose={onClose}>
+      <div className="ce-pop">
+        {error ? <p className="mr-said mr-bad">{error}</p> : null}
+        {!data && !error ? <p className="ce-muted">Reading every item…</p> : null}
+        {data ? (
+          <>
+            <div className="ce-planner">
+              <input className="ce-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter" aria-label="Filter the items" />
+              <a className="btn ce-sm" href={`data:text/csv;charset=utf-8,${encodeURIComponent('﻿' + csv)}`} download={`${account} restrictions.csv`}>
+                CSV ↓
+              </a>
+            </div>
+            {data.note ? <p className="ce-muted ce-sm">{data.note}</p> : null}
+            {!data.lists.length ? <p className="ce-muted">No advertiser, category or other restrictions today.</p> : null}
+            {data.lists.map((l) => {
+              const shown = needle ? l.items.filter((i) => i.toLowerCase().includes(needle)) : l.items
+              return (
+                <div key={l.type} className="ce-tile">
+                  <h5>
+                    {l.type} <span className="ce-muted">{needle ? `${n(shown.length)} of ${n(l.items.length)}` : n(l.items.length)}</span>
+                  </h5>
+                  <ul className="ce-tile-list ce-all-items">
+                    {shown.map((i) => (
+                      <li key={i}>{i}</li>
+                    ))}
+                  </ul>
+                </div>
+              )
+            })}
+          </>
+        ) : null}
+      </div>
+    </Modal>
+  )
+}
+
+/** A link opening every item of a legacy account's restrictions. */
+function AllItems({ member, account, label }: { member: string; account: string; label: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" className="ce-link ce-sm" onClick={() => setOpen(true)}>
+        {label}
+      </button>
+      {open ? <RestrictionsPopup member={member} account={account} onClose={() => setOpen(false)} /> : null}
+    </>
   )
 }
 

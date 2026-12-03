@@ -15,7 +15,7 @@
  */
 import { and, eq, ilike, inArray, or, sql } from 'drizzle-orm'
 import type { Database } from '@/db/client'
-import { ceClients, ceSfAccounts, ceSfAi, ceSfLinks } from '@/db/schema'
+import { ceClients, cePlanEdits, ceSfAccounts, ceSfAi, ceSfLinks } from '@/db/schema'
 import { accountRow, ACCOUNT_SELECT, looksLikeAccountId, sfConfigFromEnv, soql } from './sf-api'
 
 export interface SfRep {
@@ -186,9 +186,15 @@ async function allClients(d: Database) {
 export async function clientsOfSf(d: Database, sfdcId: string): Promise<Array<{ id: string; name: string; how: SfMatch['how'] }>> {
   const all = await allClients(d)
   const matches = await sfMatches(d, all)
+  // A client renamed in review (or when merged) shows its new name, as the client list does.
+  const renamed = new Map<string, string>()
+  for (const r of await d.select().from(cePlanEdits).where(and(eq(cePlanEdits.kind, 'name'), eq(cePlanEdits.target, 'client')))) {
+    const v = r.value as { name?: string; label?: string }
+    if (v.name && v.label) renamed.set(`${r.clientId}|${v.label}`, v.name)
+  }
   return all
     .filter((c) => matches.get(c.id)?.account?.sfdcId === sfdcId)
-    .map((c) => ({ id: c.id, name: c.name, how: matches.get(c.id)!.how }))
+    .map((c) => ({ id: c.id, name: renamed.get(`${c.id}|${c.name}`) ?? c.name, how: matches.get(c.id)!.how }))
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 

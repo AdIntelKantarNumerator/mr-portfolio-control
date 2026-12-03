@@ -170,7 +170,8 @@ const KEEP = 150
 /** A wildcard advertiser code ("*IN"): every advertiser in that industry group. */
 export const wildcardIndustry = (code: string) => (/^\*([A-Z]{2})$/i.exec(code)?.[1] ?? null)
 
-export function readable(rel: RelSummary, name: (kind: NameKind, code: string) => string | undefined): ReadableRel {
+/** keep: how many names per restriction (KEEP for the page; Infinity to list them all, restrictions.ts). */
+export function readable(rel: RelSummary, name: (kind: NameKind, code: string) => string | undefined, keep = KEEP): ReadableRel {
   const rows: ReadableRel['rows'] = []
   const byLabel = new Map<string, ReadableRel['rows'][number]>()
   const show = (field: string, code: string): string => {
@@ -194,8 +195,8 @@ export function readable(rel: RelSummary, name: (kind: NameKind, code: string) =
       rows.push(row)
     }
     row.total += f.codes.length + f.excluded.length
-    for (const c of f.codes) if (row.items.length < KEEP) row.items.push(show(f.field, c))
-    for (const c of f.excluded) if (row.excluded.length < KEEP) row.excluded.push(show(f.field, c))
+    for (const c of f.codes) if (row.items.length < keep) row.items.push(show(f.field, c))
+    for (const c of f.excluded) if (row.excluded.length < keep) row.excluded.push(show(f.field, c))
   }
   for (const r of rows) {
     r.items = [...new Set(r.items)].sort((a, b) => a.localeCompare(b))

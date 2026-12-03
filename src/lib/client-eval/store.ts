@@ -286,7 +286,7 @@ export interface ClientRow {
 
 export async function listClients(
   d: Database,
-  o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: ClientSort; dir?: 'asc' | 'desc'; active?: boolean; internal?: boolean; canada?: boolean; sf?: 'matched' | 'unmatched' | 'ai'; limit?: number; offset?: number },
+  o: { q?: string; platform?: Platform | 'all' | 'multi'; sort?: ClientSort; dir?: 'asc' | 'desc'; active?: boolean; internal?: boolean; canada?: boolean; sf?: 'matched' | 'unmatched' | 'ai'; team?: string; limit?: number; offset?: number },
 ): Promise<{ rows: ClientRow[]; total: number }> {
   // A client renamed in its Migration Plan's review shows the new name here too, while the built name still matches.
   const renames = new Map<string, { name: string; label: string; by: string }>()
@@ -322,6 +322,8 @@ export async function listClients(
     if (o.sf === 'matched' && !sfOf(c.clientId).account) return false
     if (o.sf === 'unmatched' && sfOf(c.clientId).account) return false
     if (o.sf === 'ai' && sfOf(c.clientId).how !== 'ai') return false
+    // Anyone on the Salesforce account team, in any role (Scott, 3 December 2026: "see just what impacts them").
+    if (o.team && !sfOf(c.clientId).account?.reps.some((r) => r.name === o.team)) return false
     const ps = c.platforms as Platform[]
     if (o.platform === 'multi' ? ps.length < 2 : o.platform && o.platform !== 'all' && !ps.includes(o.platform)) return false
     if (o.active && !c.active) return false
@@ -475,6 +477,30 @@ export async function addOverrides(d: Database, list: OverrideIn[]) {
   if (!list.length) return
   await d.insert(ceOverrides).values(list.map((o) => ({ kind: o.kind, member: o.member, withMember: o.kind === 'split' ? null : o.withMember!, by: o.by })))
   return buildClients(d, { useModel: false })
+}
+
+/** Everyone on a Salesforce account team of a client in the list, for the team filter: name, and roles held. */
+export async function accountTeams(d: Database): Promise<Array<{ name: string; roles: string[]; clients: number }>> {
+  const all = await d.select({ id: ceClients.clientId, members: ceClients.members, internal: ceClients.internal }).from(ceClients)
+  const sf = await sfMatches(d, all.filter((c) => !c.internal).map((c) => ({ id: c.id, members: c.members as string[] })))
+  const out = new Map<string, { roles: Set<string>; clients: number }>()
+  for (const m of sf.values())
+    for (const name of new Set((m.account?.reps ?? []).map((r) => r.name))) {
+      const x = out.get(name) ?? out.set(name, { roles: new Set(), clients: 0 }).get(name)!
+      x.clients++
+      for (const r of m.account!.reps) if (r.name === name) x.roles.add(r.role)
+    }
+  return [...out].map(([name, x]) => ({ name, roles: [...x.roles].sort(), clients: x.clients })).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** The client an account is under now: its id, name and accounts. */
+export async function clientOfMember(d: Database, member: string): Promise<{ id: string; name: string; members: string[] } | null> {
+  const [c] = await d
+    .select({ id: ceClients.clientId, name: ceClients.name, members: ceClients.members })
+    .from(ceClients)
+    .where(sql`${ceClients.members} @> ${JSON.stringify([member])}::jsonb`)
+    .limit(1)
+  return c ? { id: c.id, name: c.name, members: c.members as string[] } : null
 }
 
 /** A client's accounts ("platform:id"). */

@@ -516,6 +516,23 @@ from_crtv AS (
 }
 
 /**
+ * 360's restricted advertisers by GPC category: for each VX1 advertiser id as ADV_360 writes it (advertiser "123",
+ * parent "P123", brand "B123", product "V123"), its spend in each GPC category. The 360 side of the category grant
+ * (Scott, 3 December 2026: brand clients restricted to advertisers keep the categories of those advertisers, as
+ * Magnifier clients do; dbxVx2CategoryShares is Magnifier's).
+ */
+export async function dbxVx1CategoryShares(ids: string[]): Promise<Map<string, Array<{ category: string; spend: number }>>> {
+  const out = new Map<string, Array<{ category: string; spend: number }>>()
+  if (!ids.length) return out
+  for (const r of await dbxQuery(config(), summarised(flowsSql(fromCreativesSql('VX1', ids, new Map()), 'VX1'), 'from_id, category'), [], { large: true })) {
+    const spend = Number(r.spend ?? 0)
+    if (!spend || !r.category) continue
+    ;(out.get(r.from_id!) ?? out.set(r.from_id!, []).get(r.from_id!)!).push({ category: r.category, spend })
+  }
+  return out
+}
+
+/**
  * Where each legacy category's dollars land, summed by GPC category and subcategory only: one small row per pair,
  * not one per month, medium and entity as dbxCategoryFlows returns. The Migration Plan needs only the top category
  * and subcategory, and the full rows made it read 10 categories at a time (24 November 2026: memory), each query

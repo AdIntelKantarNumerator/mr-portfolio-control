@@ -7,7 +7,8 @@ import { and, eq, gt, inArray, sql } from 'drizzle-orm'
 import type { Database } from '@/db/client'
 import { ceGpcMatches } from '@/db/schema'
 
-export type MatchKind = 'adv' | 'cat' | 'mag' | 'name'
+/** grant360: a 360 advertiser or category id to the GPC categories it grants (build.ts grants360). */
+export type MatchKind = 'adv' | 'cat' | 'mag' | 'name' | 'grant360'
 const KEEP_DAYS = 7
 
 /** What is known for these ids: a value, or null when it was looked for and nothing was found. Ids not in the map are unknown. */

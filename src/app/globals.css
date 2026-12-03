@@ -2870,6 +2870,11 @@ button.ce-badge { cursor: pointer; }
 .ce-plan-stats > .ce-tile-green b { color: var(--green); }
 .ce-plan-stats > .ce-tile-violet { background: var(--violet-bg); border-color: transparent; }
 .ce-plan-stats > .ce-tile-violet b { color: var(--violet); }
+/* Merging clients that share a Salesforce account; every item of a restriction (3 December 2026). */
+.ce-sf-merge-list li { list-style: none; }
+.ce-sf-merge { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.ce-sf-merge input { flex: 1 1 260px; min-width: 0; }
+.ce-all-items { max-height: 50vh; overflow: auto; columns: 2 220px; }
 /* Report phase tiles: count, phase + expected timing, what the phase brings (3 December 2026). */
 .ce-phase-tiles > div { gap: 4px; }
 .ce-phase-tiles .ce-phase-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-weight: 700; color: var(--ink); font-size: 13px; }
