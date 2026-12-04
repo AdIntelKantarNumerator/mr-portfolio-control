@@ -13,8 +13,10 @@ import type { AccountType, CountryCode, Role, SetKey } from './catalog'
  * 7 (same day): Magnifier "access today" workspaces drop the categories the entitlement already holds.
  * 8 (same day): the GPC category limit carries each category's GPC taxonomy node id, which the entitlement writer
  *   writes as the account's category rules.
+ * 9 (same day): holding companies' 360 market and property limits carry every item (not the first 40) and their ids,
+ *   for the entitlement writer's Market and Property rules.
  */
-export const PLAN_VERSION = 8
+export const PLAN_VERSION = 9
 
 /** A choice and why it was made. */
 export interface Reasoned<T> {
@@ -66,8 +68,15 @@ export interface PlanAccount {
       items: string[]
       total: number
       /**
-       * GPC categories only (plan version 8): each item's GPC taxonomy node id (global_catalog.taxonomy_node, the
-       * entitlement database's category node id), in the order of items; null where GPC has no such category.
+       * What the entitlement writer writes it as (plan version 9): gpc, the GPC category limit; market, a 360 market
+       * limit; property, a 360 property limit. Absent: not written (it is reported instead).
+       */
+      kind?: 'gpc' | 'market' | 'property'
+      /**
+       * Each item's id, in the order of items; null where none was found. gpc: the GPC taxonomy node id
+       * (global_catalog.taxonomy_node, the entitlement database's category node id). market: 360's market id, which
+       * is the entitlement database's (reference.global_market). property: 360's property id, for reference only:
+       * the entitlement database's property ids are its own, so the writer matches properties by name.
        */
       ids?: Array<number | null>
     }>

@@ -21,8 +21,12 @@
  *     GPC taxonomy node id is a value of one of the four GPC dimensions (industry group, industry, category,
  *     subcategory), and each dimension used gets a dimension row ("OR") and one include rule per node. Dev's taxonomy
  *     is older, so an id it lacks is found by the category's name. A limit none of whose categories can be written
- *     fails the client: no rule would mean every category. Other kept limits (holding companies' markets,
- *     properties) are not written; such an account is reported.
+ *     fails the client: no rule would mean every category.
+ *   - A holding company's 360 market limit becomes Market rules beside the national market, as Setup writes DMAs
+ *     (360's market ids are the entitlement database's); its 360 property limit becomes Property rules, matched by
+ *     name (the entitlement database numbers its properties its own way). As with categories, a limit none of whose
+ *     items can be written fails the client, and items left out are reported. Other kept limits (Magnifier's
+ *     markets and the like) are not written; such an account is reported.
  *   - Packages, media and countries are looked up by name in the target database: dev and prod differ (dev splits
  *     Commercial into Standard and Starter and lacks its add-ons; media ids differ).
  *   - After writing, entitlement.refresh_client_account_scope() builds the account's scope and "effective" tables,
@@ -80,7 +84,7 @@ interface Rec {
 export interface CreateResult {
   runId: number
   organization: { id: number; name: string; reused: boolean }
-  accounts: Array<{ id: number; name: string; packages: string[]; media: number; countries: string[]; users: number; categories?: number; limited: boolean }>
+  accounts: Array<{ id: number; name: string; packages: string[]; media: number; countries: string[]; users: number; categories?: number; markets?: number; properties?: number; limited: boolean }>
   users: { created: number; reused: number; skipped: Array<{ email: string; why: string }> }
   notes: string[]
 }
@@ -151,7 +155,7 @@ async function write(c: PoolClient, plan: MigrationPlan, recs: Rec[], runId: num
   const types = new Map((await q<{ id: number; name: string }>('select client_account_type_id id, name from entitlement.client_account_type where is_active')).map((r) => [r.name, r.id]))
   const providers = (await q<{ id: number }>('select data_provider_id id from entitlement.data_provider')).map((r) => r.id)
   const dims = new Map(
-    (await q<{ id: number; name: string }>("select row_entitlement_dimension_id id, name from entitlement.row_entitlement_dimension where is_active and name in ('industry_group', 'industry', 'category', 'subcategory', 'market')")).map((r) => [r.name, r.id]),
+    (await q<{ id: number; name: string }>("select row_entitlement_dimension_id id, name from entitlement.row_entitlement_dimension where is_active and name in ('industry_group', 'industry', 'category', 'subcategory', 'market', 'property')")).map((r) => [r.name, r.id]),
   )
   const gpcDims = ['industry_group', 'industry', 'category', 'subcategory'].map((n) => dims.get(n)).filter((x): x is number => x !== undefined)
   // Each country's national market ("* TOTAL US", "*TOTAL CANADA"): a Market value with the country, named TOTAL.
@@ -276,17 +280,50 @@ async function write(c: PoolClient, plan: MigrationPlan, recs: Rec[], runId: num
       [k!.id, cov!.id, today, addYear(today)],
     )
     recs.push({ table: 'contract_data_coverage_package', id: String(link!.id), label: `${name} coverage` })
-    // National markets: every country's, and no local markets (the plan keeps no DMAs).
+    // Markets: every country's national market, and a holding company's 360 markets (local markets, as Setup's DMAs).
+    const limitOf = (kind: 'gpc' | 'market' | 'property', label: string) => (a.coverage.limits ?? []).find((l) => l.kind === kind || (!l.kind && l.label === label))
+    const written = new Set<object>()
+    let markets: number | undefined
+    let properties: number | undefined
     if (dims.has('market')) {
       const missing = countryIds.filter((x) => !nationals.has(x))
       if (missing.length) throw new Error(`${name}: countries ${missing.join(', ')} have no national market in this entitlement database.`)
-      await addRules(cov!.id, dims.get('market')!, countryIds.map((x) => nationals.get(x)!))
+      const local: string[] = []
+      const ml = limitOf('market', '')
+      if (ml?.kind === 'market' && ml.ids) {
+        const want = ml.ids.filter((x): x is number => x !== null)
+        const national = new Set([...nationals.values()].map(String))
+        const found = new Set(
+          (await q<{ node: string }>('select node_id node from entitlement.row_entitlement_value where row_entitlement_dimension_id = $1 and node_id = any($2::bigint[]) and country_id = any($3::int[])', [dims.get('market'), want, countryIds])).map((r) => String(r.node)),
+        )
+        local.push(...[...found].filter((x) => !national.has(x)))
+        const lost = want.filter((x) => !found.has(String(x)))
+        if (!found.size) throw new Error(`${name}: none of its ${want.length} 360 markets are in this entitlement database, and an account with no local market rule sees every market.`)
+        if (lost.length) notes.push(`${name}: ${lost.length} of its 360 markets are not in this entitlement database (ids ${lost.slice(0, 8).join(', ')}${lost.length > 8 ? ' …' : ''}), so it sees fewer than planned.`)
+        markets = found.size
+        written.add(ml)
+      }
+      await addRules(cov!.id, dims.get('market')!, [...countryIds.map((x) => nationals.get(x)!), ...local])
+    }
+
+    // A holding company's 360 properties, by name.
+    const pl = limitOf('property', '')
+    if (pl?.kind === 'property' && dims.has('property')) {
+      const rows = await q<{ node: string; name: string }>('select node_id node, upper(name) as name from entitlement.row_entitlement_value where row_entitlement_dimension_id = $1 and upper(name) = any($2::text[])', [dims.get('property'), pl.items.map((x) => x.toUpperCase())])
+      const byName = new Map(rows.map((r) => [r.name, r.node]))
+      const lost = pl.items.filter((x) => !byName.has(x.toUpperCase()))
+      if (!byName.size) throw new Error(`${name}: none of its ${pl.items.length} 360 properties (${pl.items.slice(0, 5).join(', ')}${pl.items.length > 5 ? ' …' : ''}) are in this entitlement database, and an account with no property rule sees every property.`)
+      await addRules(cov!.id, dims.get('property')!, [...byName.values()])
+      if (lost.length) notes.push(`${name}: ${lost.length} of its ${pl.items.length} 360 properties are not in this entitlement database, so it sees fewer than planned: ${lost.slice(0, 5).join(', ')}${lost.length > 5 ? ' …' : ''}.`)
+      properties = new Set(byName.values()).size
+      written.add(pl)
     }
 
     // The GPC category limit, as category rules.
     let categories: number | undefined
-    const gpc = (a.coverage.limits ?? []).find((l) => l.label === 'GPC categories')
+    const gpc = limitOf('gpc', 'GPC categories')
     if (gpc) {
+      written.add(gpc)
       if (!gpc.ids) throw new Error(`${name}: its plan has GPC category limits without GPC ids (an older plan). Rebuild the plan, then approve it again.`)
       const ids = gpc.ids.filter((x): x is number => x !== null)
       const byId = new Map(
@@ -309,10 +346,21 @@ async function write(c: PoolClient, plan: MigrationPlan, recs: Rec[], runId: num
       categories = new Set(picks.map((x) => x.node)).size
       if (lost.length) notes.push(`${name}: ${lost.length} of its GPC categories are not in this entitlement database, so it sees fewer than planned: ${lost.slice(0, 5).join(', ')}${lost.length > 5 ? ' …' : ''}.`)
     }
-    const other = (a.coverage.limits ?? []).filter((l) => l.label !== 'GPC categories')
+    const other = (a.coverage.limits ?? []).filter((l) => !written.has(l))
     const limited = other.length > 0
     if (limited) notes.push(`${name}: its other limits (${other.map((l) => l.label).join(', ')}) are not written; keep it in provisioning until they are.`)
-    accounts.push({ id, name, packages: pkgNames, media: mediaCount, countries: codes, users: 0, ...(categories !== undefined ? { categories } : {}), limited })
+    accounts.push({
+      id,
+      name,
+      packages: pkgNames,
+      media: mediaCount,
+      countries: codes,
+      users: 0,
+      ...(categories !== undefined ? { categories } : {}),
+      ...(markets !== undefined ? { markets } : {}),
+      ...(properties !== undefined ? { properties } : {}),
+      limited,
+    })
   }
 
   // Users: one per email, reused when the email is already there.

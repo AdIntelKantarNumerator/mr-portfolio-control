@@ -58,6 +58,8 @@ export async function runSetupStep(d: Database, clientId: string, step: SetupSte
         parts: [
           { label: 'Creating the account and establishing the entitlements', count: r.accounts.length },
           ...(r.accounts.some((a) => a.categories) ? [{ label: 'Limiting it to its GPC categories', count: r.accounts.reduce((s, a) => s + (a.categories ?? 0), 0) }] : []),
+          ...(r.accounts.some((a) => a.markets) ? [{ label: 'Limiting it to its markets', count: r.accounts.reduce((s, a) => s + (a.markets ?? 0), 0) }] : []),
+          ...(r.accounts.some((a) => a.properties) ? [{ label: 'Limiting it to its properties', count: r.accounts.reduce((s, a) => s + (a.properties ?? 0), 0) }] : []),
           { label: `Creating the users (${r.users.reused} already there)`, count: r.users.created + r.users.reused },
           { label: 'Workspaces: later, in Insights Studio', count: 0 },
         ],

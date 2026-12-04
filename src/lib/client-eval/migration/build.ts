@@ -548,6 +548,57 @@ async function gpcCategoryIds(d: Database, accounts: PlanAccount[], notes: strin
   if (unknown.length) notes.push(`GPC has no category named ${unknown.slice(0, 3).join(', ')}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ''}: those limits cannot be written to the entitlement database.`)
 }
 
+/**
+ * Holding companies' 360 market and property limits, whole (Scott, 3 December 2026: "add markets and properties" to
+ * what the entitlement writer writes). The snapshot keeps the first 40 names; the user set's filter (filterItems)
+ * holds every id. Markets keep 360's ids, which are the entitlement database's market ids; properties get every
+ * name, which the writer matches (the entitlement database numbers its properties its own way). A holding company's
+ * account is one legacy account (keepLimits), so its "(360)" limits are that user set's.
+ */
+async function holdingLimits(groups: Group[], accounts: PlanAccount[], filters: Map<number, RawItem[]>, notes: string[]): Promise<void> {
+  const propertyIds = new Set<number>()
+  const todo: Array<{ limit: NonNullable<PlanAccount['coverage']['limits']>[number]; ids: number[]; kind: 'market' | 'property' }> = []
+  groups.forEach((g, i) => {
+    if (!g.keepLimits) return
+    const a = g.members.find((m) => m.platform === '360')
+    const limits = accounts[i]?.coverage.limits
+    if (!a || !limits) return
+    const items = filters.get(Number(a.id)) ?? []
+    const markets = [...new Set(items.filter((r) => r.e === 500).map((r) => r.id))]
+    const properties = [...new Set(items.filter((r) => r.e === 373).map((r) => r.id))]
+    const m = limits.find((l) => l.label === 'Markets (360)')
+    if (m && markets.length) todo.push({ limit: m, ids: markets, kind: 'market' })
+    const p = limits.find((l) => l.label === 'Properties (360)')
+    if (p && properties.length) {
+      todo.push({ limit: p, ids: properties, kind: 'property' })
+      properties.forEach((x) => propertyIds.add(x))
+    }
+  })
+  if (!todo.length) return
+  const names = new Map<number, string>()
+  try {
+    for (const part of chunks([...propertyIds], 1000))
+      if (part.length) for (const r of await q360<{ id: number; n: string | null }>(`SELECT property_id AS id, property_n AS n FROM iddb_master.dbo.property WHERE property_id IN (${part.join(',')})`)) if (r.n) names.set(Number(r.id), String(r.n).trim())
+  } catch (err) {
+    notes.push(`360 property names could not be read: ${(err as Error).message}`.slice(0, 200))
+  }
+  for (const t of todo) {
+    if (t.kind === 'market') {
+      // Names stay the snapshot's (the first 40, for reading); the ids are all of them.
+      t.limit.kind = 'market'
+      t.limit.ids = t.ids
+      t.limit.total = t.ids.length
+    } else {
+      const named = t.ids.filter((x) => names.has(x))
+      if (!named.length) continue
+      t.limit.kind = 'property'
+      t.limit.items = named.map((x) => names.get(x)!)
+      t.limit.ids = named
+      t.limit.total = named.length
+    }
+  }
+}
+
 /** Offline reports since this day count (Scott, 24 November 2026: someone downloaded one in 2026). */
 const OFFLINE_SINCE = '2026-01-01'
 const OUR_DOMAINS = /@(mediaradar|vivvix|kantar|competitrack)\./i
@@ -686,7 +737,7 @@ function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number
   let limitsWhy: string | undefined
   const entitled: string[] = []
   const g360 = g.members.filter((a) => a.platform === '360').map((a) => [a, grants360.get(a.key)] as const)
-  const gpcLimit = (cats: string[]) => ({ label: 'GPC categories', items: cats, total: cats.length })
+  const gpcLimit = (cats: string[]) => ({ label: 'GPC categories', items: cats, total: cats.length, kind: 'gpc' as const })
   if (g.keepLimits) {
     // Holding companies keep their restrictions on the account itself: nothing is lifted. Advertisers and categories
     // become the GPC categories they grant (Scott, 3 December 2026: "everything for the new/target entitlements should
@@ -1216,6 +1267,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   const g360 = await grants360(d, filters, opts.depth, progress, notes)
   const accounts = groups.map((g, i) => accountPlan(g, i, ratings, grants, rulesOf[i]!, g360))
   await gpcCategoryIds(d, accounts, notes)
+  await holdingLimits(groups, accounts, filters, notes)
   const entitledKeys = new Set(accounts.flatMap((a) => a.coverage.entitled ?? []))
   // A light plan reads only the grants other plans already followed: say when some were not.
   const unfollowed = groups
