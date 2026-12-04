@@ -24,9 +24,9 @@
  *     fails the client: no rule would mean every category.
  *   - A holding company's 360 market limit becomes Market rules beside the national market, as Setup writes DMAs
  *     (360's market ids are the entitlement database's); its 360 property limit becomes Property rules, matched by
- *     name (the entitlement database numbers its properties its own way). As with categories, a limit none of whose
- *     items can be written fails the client, and items left out are reported. Other kept limits (Magnifier's
- *     markets and the like) are not written; such an account is reported.
+ *     name (the entitlement database numbers its properties its own way). Magnifier's market codes become the same
+ *     Market rules (magnifier-markets.ts). As with categories, a limit none of whose items can be written fails the
+ *     client, and items left out are reported. Other kept limits are not written; such an account is reported.
  *   - Packages, media and countries are looked up by name in the target database: dev and prod differ (dev splits
  *     Commercial into Standard and Starter and lacks its add-ons; media ids differ).
  *   - After writing, entitlement.refresh_client_account_scope() builds the account's scope and "effective" tables,
@@ -297,9 +297,9 @@ async function write(c: PoolClient, plan: MigrationPlan, recs: Rec[], runId: num
           (await q<{ node: string }>('select node_id node from entitlement.row_entitlement_value where row_entitlement_dimension_id = $1 and node_id = any($2::bigint[]) and country_id = any($3::int[])', [dims.get('market'), want, countryIds])).map((r) => String(r.node)),
         )
         local.push(...[...found].filter((x) => !national.has(x)))
-        const lost = want.filter((x) => !found.has(String(x)))
-        if (!found.size) throw new Error(`${name}: none of its ${want.length} 360 markets are in this entitlement database, and an account with no local market rule sees every market.`)
-        if (lost.length) notes.push(`${name}: ${lost.length} of its 360 markets are not in this entitlement database (ids ${lost.slice(0, 8).join(', ')}${lost.length > 8 ? ' …' : ''}), so it sees fewer than planned.`)
+        const lost = ml.items.filter((_, k) => ml.ids![k] === null || !found.has(String(ml.ids![k])))
+        if (!found.size) throw new Error(`${name}: none of its ${ml.items.length} markets (${ml.items.slice(0, 5).join(', ')}${ml.items.length > 5 ? ' …' : ''}) are in this entitlement database, and an account with no local market rule sees every market.`)
+        if (lost.length) notes.push(`${name}: ${lost.length} of its markets are not in this entitlement database, so it sees fewer than planned: ${lost.slice(0, 8).join(', ')}${lost.length > 8 ? ' …' : ''}.`)
         markets = found.size
         written.add(ml)
       }

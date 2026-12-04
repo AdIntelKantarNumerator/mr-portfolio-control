@@ -44,6 +44,8 @@ import { ratingsRunsBySet } from '../ratings-usage'
 import { clientPeople, type PersonRow } from '../store'
 import { parseMember, PLATFORM_LABEL, PLATFORMS, type Ent360, type EntClassic, type EntMagnifier, type Entitlements, type Platform } from '../types'
 import { readMatches, saveMatches } from './matches'
+import { MAGNIFIER_MARKET_ID, MAGNIFIER_NATIONAL } from './magnifier-markets'
+import { restrictionsOf } from '../restrictions'
 import { ACCOUNT_TYPE_LABEL, catalogName, COUNTRIES, ENTITY_TYPE, MEDIA, packageByKey, PREMIUM_MEDIA, rollupMedia, rollupNames, SET_LABEL, type AccountType, type CountryCode, type SetKey } from './catalog'
 import { PLAN_VERSION, type MigrationPlan, type PlanAccount, type PlanListInfo, type PlanReport, type PlanSavedView, type PlanUser, type PlanWorkspace, type PlanWorkspaceItem } from './types'
 
@@ -556,6 +558,28 @@ async function gpcCategoryIds(d: Database, accounts: PlanAccount[], notes: strin
  * account is one legacy account (keepLimits), so its "(360)" limits are that user set's.
  */
 async function holdingLimits(groups: Group[], accounts: PlanAccount[], filters: Map<number, RawItem[]>, notes: string[]): Promise<void> {
+  // Magnifier's market limit: its codes, through the fixed table (magnifier-markets.ts). The snapshot keeps 200 items;
+  // a longer list is read whole. National "markets" are the national market (-1), which every US account has.
+  for (const [i, g] of groups.entries()) {
+    if (!g.keepLimits) continue
+    const a = g.members.find((m) => m.platform === 'magnifier')
+    const limit = accounts[i]?.coverage.limits?.find((l) => l.label === 'Markets (Magnifier)')
+    if (!a || !limit) continue
+    let items = limit.items
+    if (limit.total > items.length)
+      try {
+        items = (await restrictionsOf(a.key)).lists.filter((x) => x.type === 'Markets').flatMap((x) => x.items)
+      } catch (err) {
+        notes.push(`${a.name}: Magnifier's full market list could not be read (${(err as Error).message}); the first ${items.length} are kept.`.slice(0, 240))
+      }
+    items = [...new Set(items)]
+    limit.kind = 'market'
+    limit.items = items
+    limit.ids = items.map((x) => (MAGNIFIER_NATIONAL.has(x) ? -1 : (MAGNIFIER_MARKET_ID[x] ?? null)))
+    limit.total = items.length
+    const unknown = items.filter((_, k) => limit.ids![k] === null)
+    if (unknown.length) notes.push(`${a.name}: Magnifier markets ${unknown.slice(0, 6).join(', ')}${unknown.length > 6 ? ' …' : ''} have no local market id (states, Canadian markets, or codes not in Magnifier's US market list).`)
+  }
   const propertyIds = new Set<number>()
   const todo: Array<{ limit: NonNullable<PlanAccount['coverage']['limits']>[number]; ids: number[]; kind: 'market' | 'property' }> = []
   groups.forEach((g, i) => {
@@ -758,10 +782,13 @@ function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number
       if (e.kind === 'magnifier') {
         // Magnifier's advertisers and categories become the GPC categories they grant, as everywhere else.
         const grant = grants.get(a.key)
+        // Its markets and other lists stay limits, as 360's do (they were dropped with a grant before 3 December 2026).
         if (grant?.categories.length) {
           grant.categories.forEach((c) => cats.add(c))
           entitled.push(a.key)
-        } else for (const x of e.access.filter((y) => !/countr|flag/i.test(y.label))) limits.push({ label: `${x.label} (Magnifier)`, items: x.items, total: x.total })
+        }
+        for (const x of e.access.filter((y) => !/countr|flag/i.test(y.label) && !(grant?.categories.length && ADV_CAT.test(y.label))))
+          limits.push({ label: `${x.label} (Magnifier)`, items: x.items, total: x.total })
       }
     }
     if (cats.size) limits.unshift(gpcLimit([...cats].sort()))

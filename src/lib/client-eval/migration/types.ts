@@ -14,7 +14,8 @@ import type { AccountType, CountryCode, Role, SetKey } from './catalog'
  * 8 (same day): the GPC category limit carries each category's GPC taxonomy node id, which the entitlement writer
  *   writes as the account's category rules.
  * 9 (same day): holding companies' 360 market and property limits carry every item (not the first 40) and their ids,
- *   for the entitlement writer's Market and Property rules.
+ *   for the entitlement writer's Market and Property rules; Magnifier's market codes carry market ids too, and a
+ *   Magnifier account's markets stay a limit when its advertisers become GPC categories.
  */
 export const PLAN_VERSION = 9
 
@@ -69,13 +70,14 @@ export interface PlanAccount {
       total: number
       /**
        * What the entitlement writer writes it as (plan version 9): gpc, the GPC category limit; market, a 360 market
-       * limit; property, a 360 property limit. Absent: not written (it is reported instead).
+       * or Magnifier market limit; property, a 360 property limit. Absent: not written (it is reported instead).
        */
       kind?: 'gpc' | 'market' | 'property'
       /**
        * Each item's id, in the order of items; null where none was found. gpc: the GPC taxonomy node id
-       * (global_catalog.taxonomy_node, the entitlement database's category node id). market: 360's market id, which
-       * is the entitlement database's (reference.global_market). property: 360's property id, for reference only:
+       * (global_catalog.taxonomy_node, the entitlement database's category node id). market: the global market id
+       * (reference.global_market, the entitlement database's too): 360's own, Magnifier's codes through
+       * magnifier-markets.ts, -1 for national. property: 360's property id, for reference only:
        * the entitlement database's property ids are its own, so the writer matches properties by name.
        */
       ids?: Array<number | null>
