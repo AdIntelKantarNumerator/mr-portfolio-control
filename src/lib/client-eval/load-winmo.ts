@@ -6,8 +6,9 @@
  * Salesforce accounts they belong to; a Winmo account is "winmo:<Salesforce account id>", so it matches its own
  * Salesforce account. Winmo has two products (Scott): Winmo, the contacts database (a Contacts client), and Edge, the
  * news (a News client); many have both. Salesforce marks them on the account (*F-Winmo, *F-WinmoEdge) and Edge on
- * the contact too (*S-WinmoEdge User). A user has Contacts when the account has Winmo, or when the account has
- * neither flag (an older account set up before them); Edge when the account or the contact has it.
+ * the contact too (*S-WinmoEdge User), but the account flags are the same on almost every account (283 of 321 users),
+ * so they cannot tell the two apart. Until Scott confirms where Winmo records it, every user has both (Scott,
+ * 3 December 2026: "for now assume everyone gets both").
  *
  * Salesforce's Winmo usage figures stopped on 17 December 2025, and its contacts' last logins are mostly blank, so
  * last sign-ins come from the shared SSO pool instead (cognito-signins.ts), as for Magnifier.
@@ -72,16 +73,15 @@ export async function loadWinmo(cfg: SfConfig, progress: Progress): Promise<Snap
   const users: UserSnap[] = []
   const accts: AccountSnap[] = accounts.map((a) => {
     const id = String(a.Id)
-    const hasWinmo = b(a.F_HubIgnite__c)
-    const hasEdge = b(a.F_DailyVista__c)
     const people = byAccount.get(id) ?? []
     const contactsUsers: string[] = []
     const edgeUsers: string[] = []
     const admins: string[] = []
     for (const c of people) {
       const cid = String(c.Id)
-      if (hasWinmo || !hasEdge) contactsUsers.push(cid)
-      if (hasEdge || b(c.DV_User__c)) edgeUsers.push(cid)
+      // Everyone has both for now (see above); the flags are still shown among the features.
+      contactsUsers.push(cid)
+      edgeUsers.push(cid)
       if (b(c.S_Account_Admin__c)) admins.push(cid)
       const email = s(c.Email)?.toLowerCase() ?? null
       users.push({

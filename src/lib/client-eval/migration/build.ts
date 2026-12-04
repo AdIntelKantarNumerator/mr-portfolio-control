@@ -26,7 +26,7 @@ import { chunks, q360, reportsForUsers, specsFor } from '@/lib/import360/source'
 import { describe as describe360 } from '@/lib/import360/decode'
 import { reportPhase } from './report-phases'
 import { completeJson } from '@/lib/llm'
-import { dbxAdvertiserSummary, dbxCategorySummary, dbxGpcNameMatches, dbxMergedEntities, dbxTaxonomyTree, dbxVx1CategoryShares, dbxVx2CategoryShares } from '@/lib/taxonomy-dbx'
+import { dbxAdvertiserSummary, dbxCategorySummary, dbxGpcCategoryIds, dbxGpcNameMatches, dbxMergedEntities, dbxTaxonomyTree, dbxVx1CategoryShares, dbxVx2CategoryShares } from '@/lib/taxonomy-dbx'
 import { MONTHS } from '@/lib/taxonomy-rules'
 import { connectMagnifier, magnifierConfig } from '../load-magnifier'
 import { parseRel } from '../rel'
@@ -522,6 +522,30 @@ async function grants360(d: Database, filters: Map<number, RawItem[]>, depth: 'f
     out.set(`360:${set}`, { categories: [...cats].sort(), items: restricted.length, weak, unfollowed, advertisers: restricted.some((r) => ADV_E.includes(r.e)), categories360: restricted.some((r) => CAT_E.includes(r.e)) })
   }
   return out
+}
+
+/**
+ * Each GPC category limit's taxonomy node ids (Scott, 3 December 2026: "plans should have found category ids from GPC
+ * as part of the plan"): what the entitlement writer writes as the account's category rules. Kept a week in
+ * ce_gpc_matches (kind gpccat), so light plans have them too; a category GPC does not name keeps a null id.
+ */
+async function gpcCategoryIds(d: Database, accounts: PlanAccount[], notes: string[]): Promise<void> {
+  const lists = accounts.flatMap((a) => (a.coverage.limits ?? []).filter((l) => l.label === 'GPC categories'))
+  const names = [...new Set(lists.flatMap((l) => l.items))]
+  if (!names.length) return
+  const known = await readMatches<number>(d, 'gpccat', names)
+  const missing = names.filter((n) => !known.has(n))
+  if (missing.length)
+    try {
+      const found = await within(FOLLOW_LIMIT, 'Finding GPC category ids', () => dbxGpcCategoryIds(missing))
+      for (const n of missing) known.set(n, found.get(n) ?? null)
+      await saveMatches(d, 'gpccat', missing.map((n) => [n, known.get(n) ?? null]))
+    } catch (err) {
+      notes.push(`GPC category ids could not be read: ${(err as Error).message}`.slice(0, 200))
+    }
+  for (const l of lists) l.ids = l.items.map((n) => known.get(n) ?? null)
+  const unknown = names.filter((n) => known.has(n) && known.get(n) === null)
+  if (unknown.length) notes.push(`GPC has no category named ${unknown.slice(0, 3).join(', ')}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ''}: those limits cannot be written to the entitlement database.`)
 }
 
 /** Offline reports since this day count (Scott, 24 November 2026: someone downloaded one in 2026). */
@@ -1191,6 +1215,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   }
   const g360 = await grants360(d, filters, opts.depth, progress, notes)
   const accounts = groups.map((g, i) => accountPlan(g, i, ratings, grants, rulesOf[i]!, g360))
+  await gpcCategoryIds(d, accounts, notes)
   const entitledKeys = new Set(accounts.flatMap((a) => a.coverage.entitled ?? []))
   // A light plan reads only the grants other plans already followed: say when some were not.
   const unfollowed = groups

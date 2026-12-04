@@ -11,8 +11,10 @@ import type { AccountType, CountryCode, Role, SetKey } from './catalog'
 /**
  * 6 (3 December 2026): GPC category entitlements for brand clients' 360 restrictions; structured lifted restrictions.
  * 7 (same day): Magnifier "access today" workspaces drop the categories the entitlement already holds.
+ * 8 (same day): the GPC category limit carries each category's GPC taxonomy node id, which the entitlement writer
+ *   writes as the account's category rules.
  */
-export const PLAN_VERSION = 7
+export const PLAN_VERSION = 8
 
 /** A choice and why it was made. */
 export interface Reasoned<T> {
@@ -59,7 +61,16 @@ export interface PlanAccount {
      * Restrictions kept on the entitlement (agency holding companies): the account sees only these advertisers
      * and categories in Insights Studio, Creative Intel included.
      */
-    limits?: Array<{ label: string; items: string[]; total: number }>
+    limits?: Array<{
+      label: string
+      items: string[]
+      total: number
+      /**
+       * GPC categories only (plan version 8): each item's GPC taxonomy node id (global_catalog.taxonomy_node, the
+       * entitlement database's category node id), in the order of items; null where GPC has no such category.
+       */
+      ids?: Array<number | null>
+    }>
     /** Why the account is limited, when it is for a reason beyond keeping today's restrictions. */
     limitsWhy?: string
   }

@@ -2363,7 +2363,7 @@ interface EntRun {
   rolledBackBy: string | null
   summary: {
     organization?: { id: number; name: string; reused: boolean }
-    accounts?: Array<{ id: number; name: string; packages: string[]; users: number; limited: boolean }>
+    accounts?: Array<{ id: number; name: string; packages: string[]; users: number; categories?: number; limited: boolean }>
     users?: { created: number; reused: number; skipped: Array<{ email: string; why: string }> }
     notes?: string[]
     records?: number
@@ -2422,7 +2422,7 @@ function EntRuns({ clientId, admin, tick, onChange }: { clientId: string; admin:
             <div>
               Organization #{r.summary.organization.id} {r.summary.organization.name}
               {r.summary.organization.reused ? ' (already there)' : ''} ·{' '}
-              {(r.summary.accounts ?? []).map((a) => `#${a.id} ${a.name}: ${a.packages.join(', ')}, ${a.users} users${a.limited ? ', limits not written' : ''}`).join(' · ')}
+              {(r.summary.accounts ?? []).map((a) => `#${a.id} ${a.name}: ${a.packages.join(', ')}, ${a.users} users${a.categories ? `, ${a.categories} GPC categories` : ''}${a.limited ? ', other limits not written' : ''}`).join(' · ')}
               {r.summary.users ? ` · users ${r.summary.users.created} new, ${r.summary.users.reused} already there${r.summary.users.skipped.length ? `, ${r.summary.users.skipped.length} skipped` : ''}` : ''}
             </div>
           ) : null}

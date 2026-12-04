@@ -578,6 +578,27 @@ export async function dbxVx2AdvertiserIds(codes: string[]): Promise<Map<string, 
   return out
 }
 
+/**
+ * GPC categories' taxonomy node ids, by name (3 December 2026): what the Migration Plan's GPC category limit carries
+ * so the entitlement writer can write the account's category rules (a category rule's node id is the GPC taxonomy
+ * node id). The flows only name the category; GPC category names are unique (327 names, 327 ids).
+ */
+export async function dbxGpcCategoryIds(names: string[]): Promise<Map<string, number>> {
+  const list = [...new Set(names.filter(Boolean))]
+  const out = new Map<string, number>()
+  for (let i = 0; i < list.length; i += 200) {
+    const part = list.slice(i, i + 200)
+    const params = part.map((n, j) => ({ name: `n${j}`, value: n }))
+    const rows = await dbxQuery(
+      config(),
+      `SELECT category_name n, cast(max(category_id) AS string) id FROM ${FLAT} WHERE category_name IN (${params.map((p) => `:${p.name}`).join(', ')}) GROUP BY category_name`,
+      params,
+    )
+    for (const r of rows) if (r.n && r.id) out.set(r.n, Number(r.id))
+  }
+  return out
+}
+
 // --- the swap: GPC on the left -------------------------------------------------
 
 /**

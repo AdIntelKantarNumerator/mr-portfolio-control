@@ -57,6 +57,7 @@ export async function runSetupStep(d: Database, clientId: string, step: SetupSte
         notes: [...r.notes, ...r.users.skipped.map((x) => `${x.email}: ${x.why}`)],
         parts: [
           { label: 'Creating the account and establishing the entitlements', count: r.accounts.length },
+          ...(r.accounts.some((a) => a.categories) ? [{ label: 'Limiting it to its GPC categories', count: r.accounts.reduce((s, a) => s + (a.categories ?? 0), 0) }] : []),
           { label: `Creating the users (${r.users.reused} already there)`, count: r.users.created + r.users.reused },
           { label: 'Workspaces: later, in Insights Studio', count: 0 },
         ],

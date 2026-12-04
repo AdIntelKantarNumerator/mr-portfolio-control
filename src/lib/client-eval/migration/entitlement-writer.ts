@@ -15,8 +15,14 @@
  *     is sent. Users get an "invited" seat with no invite sent and no Cognito login; inviting (which creates or links
  *     the Cognito login and emails them) stays with the entitlement app.
  *   - Each account gets its own coverage package, as Setup makes it: every data provider, the plan's media and
- *     countries, linked to the contract. Category limits are not written yet (the plan keeps their names, not their
- *     GPC ids); an account with limits is reported so it is not made live before they are.
+ *     countries, linked to the contract, and a Market rule holding each country's national market (ApplyMarketsAsync:
+ *     downstream reads no Market rule as every market).
+ *   - The plan's GPC category limit becomes the package's category rules, as ApplyCategoriesAsync writes them: each
+ *     GPC taxonomy node id is a value of one of the four GPC dimensions (industry group, industry, category,
+ *     subcategory), and each dimension used gets a dimension row ("OR") and one include rule per node. Dev's taxonomy
+ *     is older, so an id it lacks is found by the category's name. A limit none of whose categories can be written
+ *     fails the client: no rule would mean every category. Other kept limits (holding companies' markets,
+ *     properties) are not written; such an account is reported.
  *   - Packages, media and countries are looked up by name in the target database: dev and prod differ (dev splits
  *     Commercial into Standard and Starter and lacks its add-ons; media ids differ).
  *   - After writing, entitlement.refresh_client_account_scope() builds the account's scope and "effective" tables,
@@ -74,7 +80,7 @@ interface Rec {
 export interface CreateResult {
   runId: number
   organization: { id: number; name: string; reused: boolean }
-  accounts: Array<{ id: number; name: string; packages: string[]; media: number; countries: string[]; users: number; limited: boolean }>
+  accounts: Array<{ id: number; name: string; packages: string[]; media: number; countries: string[]; users: number; categories?: number; limited: boolean }>
   users: { created: number; reused: number; skipped: Array<{ email: string; why: string }> }
   notes: string[]
 }
@@ -144,6 +150,22 @@ async function write(c: PoolClient, plan: MigrationPlan, recs: Rec[], runId: num
   }
   const types = new Map((await q<{ id: number; name: string }>('select client_account_type_id id, name from entitlement.client_account_type where is_active')).map((r) => [r.name, r.id]))
   const providers = (await q<{ id: number }>('select data_provider_id id from entitlement.data_provider')).map((r) => r.id)
+  const dims = new Map(
+    (await q<{ id: number; name: string }>("select row_entitlement_dimension_id id, name from entitlement.row_entitlement_dimension where is_active and name in ('industry_group', 'industry', 'category', 'subcategory', 'market')")).map((r) => [r.name, r.id]),
+  )
+  const gpcDims = ['industry_group', 'industry', 'category', 'subcategory'].map((n) => dims.get(n)).filter((x): x is number => x !== undefined)
+  // Each country's national market ("* TOTAL US", "*TOTAL CANADA"): a Market value with the country, named TOTAL.
+  const nationals = new Map(
+    dims.has('market')
+      ? (await q<{ node: string; country: number }>("select node_id node, country_id country from entitlement.row_entitlement_value where row_entitlement_dimension_id = $1 and country_id is not null and name ~* '^[*][[:space:]]*total'", [dims.get('market')])).map((r) => [r.country, r.node])
+      : [],
+  )
+  /** Rules of one dimension on a new coverage package, as ReplaceIncludedRulesAsync writes them. */
+  const addRules = async (pkg: number, dim: number, nodes: Array<string | number>) => {
+    if (!nodes.length) return
+    await q("insert into entitlement.data_coverage_package_dimension (data_coverage_package_id, row_entitlement_dimension_id, values_combine_with) values ($1, $2, 'OR')", [pkg, dim])
+    for (const n of new Set(nodes.map(String))) await q('insert into entitlement.data_coverage_package_rule (data_coverage_package_id, row_entitlement_dimension_id, node_id, include_flag) values ($1, $2, $3, true)', [pkg, dim, n])
+  }
   let [origin] = await q<{ id: number }>('select data_origin_id id from entitlement.data_origin where name = $1', [ORIGIN.name])
   if (!origin) {
     ;[origin] = await q<{ id: number }>('insert into entitlement.data_origin (name, display_label, is_real, description) values ($1, $2, true, $3) returning data_origin_id id', [ORIGIN.name, ORIGIN.label, ORIGIN.description])
@@ -237,6 +259,7 @@ async function write(c: PoolClient, plan: MigrationPlan, recs: Rec[], runId: num
       mediaCount++
     }
     const codes: string[] = []
+    const countryIds: number[] = []
     for (const ct of a.coverage.countries) {
       const cid = countries.get(String(ct.code).toUpperCase()) ?? countries.get(String(ct.name).toLowerCase())
       if (!cid) {
@@ -245,6 +268,7 @@ async function write(c: PoolClient, plan: MigrationPlan, recs: Rec[], runId: num
       }
       await q('insert into entitlement.data_coverage_package_country (data_coverage_package_id, country_id, include_flag) values ($1, $2, true)', [cov!.id, cid])
       codes.push(ct.code)
+      countryIds.push(cid)
     }
     if (!mediaCount || !codes.length) throw new Error(`${name}: an account needs at least one medium and one country (found ${mediaCount} media, ${codes.length} countries here).`)
     const [link] = await q<{ id: string }>(
@@ -252,9 +276,43 @@ async function write(c: PoolClient, plan: MigrationPlan, recs: Rec[], runId: num
       [k!.id, cov!.id, today, addYear(today)],
     )
     recs.push({ table: 'contract_data_coverage_package', id: String(link!.id), label: `${name} coverage` })
-    const limited = !!a.coverage.limits?.length
-    if (limited) notes.push(`${name}: its category limits (${a.coverage.limits!.map((l) => l.label).join(', ')}) are not written yet; keep it in provisioning until they are.`)
-    accounts.push({ id, name, packages: pkgNames, media: mediaCount, countries: codes, users: 0, limited })
+    // National markets: every country's, and no local markets (the plan keeps no DMAs).
+    if (dims.has('market')) {
+      const missing = countryIds.filter((x) => !nationals.has(x))
+      if (missing.length) throw new Error(`${name}: countries ${missing.join(', ')} have no national market in this entitlement database.`)
+      await addRules(cov!.id, dims.get('market')!, countryIds.map((x) => nationals.get(x)!))
+    }
+
+    // The GPC category limit, as category rules.
+    let categories: number | undefined
+    const gpc = (a.coverage.limits ?? []).find((l) => l.label === 'GPC categories')
+    if (gpc) {
+      if (!gpc.ids) throw new Error(`${name}: its plan has GPC category limits without GPC ids (an older plan). Rebuild the plan, then approve it again.`)
+      const ids = gpc.ids.filter((x): x is number => x !== null)
+      const byId = new Map(
+        ids.length
+          ? (await q<{ node: string; dim: number }>('select node_id node, row_entitlement_dimension_id dim from entitlement.row_entitlement_value where taxonomy_node_id is not null and node_id = any($1::bigint[]) and row_entitlement_dimension_id = any($2::int[])', [ids, gpcDims])).map((r) => [Number(r.node), r])
+          : [],
+      )
+      const picks: Array<{ node: string; dim: number }> = []
+      const lost: string[] = []
+      for (const [k, item] of gpc.items.entries()) {
+        const gid = gpc.ids[k] ?? null
+        let hit = gid !== null ? byId.get(gid) : undefined
+        if (!hit && dims.has('category'))
+          [hit] = await q<{ node: string; dim: number }>('select node_id node, row_entitlement_dimension_id dim from entitlement.row_entitlement_value where row_entitlement_dimension_id = $1 and taxonomy_node_id is not null and lower(name) = lower($2) limit 1', [dims.get('category'), item])
+        if (hit) picks.push(hit)
+        else lost.push(item)
+      }
+      if (!picks.length) throw new Error(`${name}: none of its ${gpc.items.length} GPC categories are in this entitlement database, and an account with no category rule sees every category.`)
+      for (const dim of gpcDims) await addRules(cov!.id, dim, picks.filter((x) => x.dim === dim).map((x) => x.node))
+      categories = new Set(picks.map((x) => x.node)).size
+      if (lost.length) notes.push(`${name}: ${lost.length} of its GPC categories are not in this entitlement database, so it sees fewer than planned: ${lost.slice(0, 5).join(', ')}${lost.length > 5 ? ' …' : ''}.`)
+    }
+    const other = (a.coverage.limits ?? []).filter((l) => l.label !== 'GPC categories')
+    const limited = other.length > 0
+    if (limited) notes.push(`${name}: its other limits (${other.map((l) => l.label).join(', ')}) are not written; keep it in provisioning until they are.`)
+    accounts.push({ id, name, packages: pkgNames, media: mediaCount, countries: codes, users: 0, ...(categories !== undefined ? { categories } : {}), limited })
   }
 
   // Users: one per email, reused when the email is already there.
