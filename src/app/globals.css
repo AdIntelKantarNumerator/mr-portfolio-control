@@ -2653,6 +2653,7 @@ button.ce-badge { cursor: pointer; }
 .ce-360 { background: var(--blue-bg); color: var(--blue); }
 .ce-classic { background: var(--violet-bg, var(--slate-bg)); color: var(--violet, var(--slate)); }
 .ce-magnifier { background: var(--green-bg); color: var(--green); }
+.ce-winmo { background: var(--amber-bg); color: var(--amber); }
 .ce-warn { background: var(--amber-bg); color: var(--amber); }
 .ce-badges { display: flex; gap: 4px; flex-wrap: wrap; }
 .ce-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -3022,3 +3023,7 @@ button.ce-pill { cursor: pointer; }
 .ce-spinner { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 3px solid color-mix(in srgb, currentColor 18%, transparent); border-top-color: var(--accent, #2563eb); animation: reassess-spin 0.9s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .ce-spinner { animation-duration: 3s; } }
 .ce-notice { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+/* Client Evaluation: what a client has in the entitlement database, and the notes a build step returns. */
+.ce-ent-runs { margin: 8px 0; display: grid; gap: 6px; }
+.ce-ent-run > div:first-child { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ce-step-notes { margin: 4px 0 0 18px; padding: 0; }

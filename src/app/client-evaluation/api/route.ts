@@ -56,6 +56,7 @@ import { canRefreshHere, startRefresh } from '@/lib/client-eval/refresh'
 import { CLIENT_SORTS, type ClientSort, accountDetail, accountTeams, addOverride, addOverrides, clientMembers, clientOfMember, clientPeople, listClients, sources } from '@/lib/client-eval/store'
 import { restrictionsOf } from '@/lib/client-eval/restrictions'
 import { carryClientState } from '@/lib/client-eval/regroup'
+import { entTarget, rollbackRun, runsFor } from '@/lib/client-eval/migration/entitlement-writer'
 import { applyEdits, type EditKind } from '@/lib/client-eval/migration/edits'
 import { addReview, cleanEdit, EDIT_KINDS, readEdits, readReviews, revertEdit, saveEdit, type Section } from '@/lib/client-eval/migration/plan-edits'
 import { searchGpc } from '@/lib/client-eval/migration/gpc-search'
@@ -129,6 +130,11 @@ export async function GET(req: Request) {
       return NextResponse.json(await listClients(db, { ...filter, offset: Math.max(0, Number(u.get('offset')) || 0), limit: 100 }))
     }
     if (op === 'team') return NextResponse.json({ team: await accountTeams(db) })
+    // What was written to the entitlement database for a client (entitlement-writer.ts), and where writes go here.
+    if (op === 'ent-runs') {
+      const client = u.get('client') ?? ''
+      return NextResponse.json({ target: entTarget(), runs: client ? await runsFor(db, client) : [] })
+    }
     // Every item a legacy account is restricted to today, read live (the plan lists only the first few).
     if (op === 'restrictions') {
       const member = u.get('member') ?? ''
@@ -263,6 +269,7 @@ export async function POST(req: Request) {
     value?: unknown
     section?: unknown
     step?: unknown
+    run?: unknown
     sfdcId?: unknown
     limit?: unknown
     name?: unknown
@@ -357,9 +364,20 @@ export async function POST(req: Request) {
       const client = clientOf()
       const step = SETUP_STEPS.find((s) => s.key === body.step)
       if (!client || !step) return bad('Unknown step.')
-      const r = await runSetupStep(db, client, step.key)
-      if (r.ok && step.key === SETUP_STEPS.at(-1)!.key) await addReview(db, client, 'setup', 'built', by, byName, { steps: SETUP_STEPS.map((s) => s.key), simulated: true })
+      const r = await runSetupStep(db, client, step.key, by, byName)
+      if (r.ok && step.key === SETUP_STEPS.at(-1)!.key) await addReview(db, client, 'setup', 'built', by, byName, { steps: SETUP_STEPS.map((s) => s.key), simulated: r.simulated, env: r.env ?? null, runId: r.runId ?? null })
       return NextResponse.json(r)
+    }
+    // Remove everything a run created in the entitlement database (admins). A migration is never updated, only undone.
+    if (body.op === 'ent-rollback') {
+      if (!who.isAdmin) return bad('Only Portfolio admins can roll back a migration.', 403)
+      const run = Number(body.run)
+      if (!Number.isInteger(run) || run <= 0) return bad('Unknown run.')
+      try {
+        return NextResponse.json({ ok: true, ...(await rollbackRun(db, run, byName || by)) })
+      } catch (e) {
+        return bad((e as Error).message, 409)
+      }
     }
     if (body.op === 'move') {
       const member = String(body.member ?? '')

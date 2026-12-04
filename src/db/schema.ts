@@ -2983,3 +2983,48 @@ export const ceSignins = pgTable('ce_signins', {
   /** When the history was last read; read again after a day. */
   checkedAt: timestamp('checked_at', { withTimezone: true }),
 })
+
+/**
+ * Writes to the entitlement database (Scott, 3 December 2026): one row per client created there, in one environment
+ * (dev, test, prod). A migration is one-time: a client is created once per environment and never updated; it can
+ * only be rolled back (every record it created removed), after which it may be created again.
+ * status: creating | created | failed | rolled_back.
+ */
+export const ceEntRuns = pgTable(
+  'ce_ent_runs',
+  {
+    id: serial('id').primaryKey(),
+    env: text('env').notNull(),
+    clientId: text('client_id').notNull(),
+    clientName: text('client_name').notNull(),
+    status: text('status').notNull(),
+    /** What was created: organization, accounts, users, packages, with counts and names. */
+    summary: jsonb('summary').notNull().default({}),
+    error: text('error'),
+    by: text('by'),
+    byName: text('by_name'),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    rolledBackAt: timestamp('rolled_back_at', { withTimezone: true }),
+    rolledBackBy: text('rolled_back_by'),
+  },
+  (t) => [index('ce_ent_runs_client_idx').on(t.env, t.clientId)],
+)
+
+/**
+ * Every row a run created (or reused) in the entitlement database, by table and id: what a rollback removes, and the
+ * record of what the tool did there. reused: it was there already (an organization or user), so a rollback leaves it.
+ */
+export const ceEntRecords = pgTable(
+  'ce_ent_records',
+  {
+    id: serial('id').primaryKey(),
+    runId: integer('run_id').notNull(),
+    env: text('env').notNull(),
+    tableName: text('table_name').notNull(),
+    recordId: text('record_id').notNull(),
+    reused: boolean('reused').notNull().default(false),
+    label: text('label'),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('ce_ent_records_run_idx').on(t.runId), index('ce_ent_records_table_idx').on(t.env, t.tableName, t.recordId)],
+)

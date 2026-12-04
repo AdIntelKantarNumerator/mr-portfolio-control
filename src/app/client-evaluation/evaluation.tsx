@@ -25,7 +25,7 @@ import { migratesAsAlert, TIER_LABEL, TIER_SHORT, type SearchAlert, type Tier } 
 import { csvField } from '@/lib/client-eval/csv'
 import type { ClientRow, PersonRow, SourceInfo } from '@/lib/client-eval/store'
 import { SORT_DEFAULT_DIR, type ClientSort } from '@/lib/client-eval/sorts'
-import { memberKey, PLATFORM_LABEL, PLATFORMS, SNAPSHOT_ONLY, type Ent360, type EntClassic, type EntMagnifier, type Entitlements, type Platform } from '@/lib/client-eval/types'
+import { memberKey, PLATFORM_LABEL, PLATFORMS, SNAPSHOT_ONLY, type Ent360, type EntClassic, type EntMagnifier, type EntWinmo, type Entitlements, type Platform } from '@/lib/client-eval/types'
 
 type Source = SourceInfo & { refreshable: boolean }
 const API = '/client-evaluation/api'
@@ -2206,6 +2206,7 @@ interface ReviewView {
   status: string
   by: string
   at: string
+  detail?: Record<string, unknown>
 }
 
 /** Are you sure: a warning, with the reviewer's name, the section and the client. */
@@ -2259,6 +2260,8 @@ interface StepState {
   pct: number
   message: string | null
   parts: Array<{ label: string; count: number | null; done: boolean }>
+  simulated?: boolean
+  notes?: string[]
 }
 
 /**
@@ -2277,7 +2280,7 @@ function SetupProgress({ clientId, steps, onClose }: { clientId: string; steps: 
     void (async () => {
       for (let i = 0; i < steps.length; i++) {
         patch(i, { status: 'running', pct: 5 })
-        let r: { ok: boolean; message: string; parts: Array<{ label: string; count: number | null }> }
+        let r: { ok: boolean; simulated?: boolean; message: string; notes?: string[]; parts: Array<{ label: string; count: number | null }> }
         try {
           r = await post({ op: 'setup-step', client: clientId, step: steps[i]!.key })
         } catch (e) {
@@ -2291,7 +2294,7 @@ function SetupProgress({ clientId, steps, onClose }: { clientId: string; steps: 
           return
         }
         const parts = r.parts.map((p) => ({ ...p, done: false }))
-        patch(i, { parts, message: r.message })
+        patch(i, { parts, message: r.message, simulated: r.simulated !== false, notes: r.notes ?? [] })
         // Simulated: each part fills its share of the bar.
         for (let k = 0; k < parts.length; k++) {
           for (let t = 1; t <= 10; t++) {
@@ -2328,7 +2331,14 @@ function SetupProgress({ clientId, steps, onClose }: { clientId: string; steps: 
                 ))}
               </ul>
             ) : null}
-            {s.message ? <div className={`ce-sm ${s.status === 'failed' ? 'ce-bad' : 'ce-soon'}`}>{s.status === 'failed' ? s.message : `🚧 ${s.message}`}</div> : null}
+            {s.message ? <div className={`ce-sm ${s.status === 'failed' ? 'ce-bad' : s.simulated === false ? 'ce-good' : 'ce-soon'}`}>{s.status === 'failed' || s.simulated === false ? s.message : `🚧 ${s.message}`}</div> : null}
+            {s.notes?.length ? (
+              <ul className="ce-sm ce-muted ce-step-notes">
+                {s.notes.map((x) => (
+                  <li key={x}>{x}</li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         ))}
         <div className="ce-confirm-btns">
@@ -2338,6 +2348,88 @@ function SetupProgress({ clientId, steps, onClose }: { clientId: string; steps: 
         </div>
       </div>
     </Modal>
+  )
+}
+
+interface EntRun {
+  id: number
+  env: string
+  status: string
+  at: string
+  byName: string | null
+  by: string | null
+  error: string | null
+  rolledBackAt: string | null
+  rolledBackBy: string | null
+  summary: {
+    organization?: { id: number; name: string; reused: boolean }
+    accounts?: Array<{ id: number; name: string; packages: string[]; users: number; limited: boolean }>
+    users?: { created: number; reused: number; skipped: Array<{ email: string; why: string }> }
+    notes?: string[]
+    records?: number
+    rollback?: { removed: number; kept: string[] }
+  }
+}
+
+/**
+ * What this client has in the entitlement database (entitlement-writer.ts): each run, what it made, and, for admins,
+ * Roll back, which removes every record it created. A migration is one-time: never updated, only undone.
+ */
+function EntRuns({ clientId, admin, tick, onChange }: { clientId: string; admin: boolean; tick: number; onChange: () => void }) {
+  const [data, setData] = useState<{ target: string | null; runs: EntRun[] } | null>(null)
+  const [busy, setBusy] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    get<{ target: string | null; runs: EntRun[] }>({ op: 'ent-runs', client: clientId }).then(setData, (e) => setError((e as Error).message))
+  }, [clientId, tick])
+  const runs = (data?.runs ?? []).filter((r) => r.status !== 'creating')
+  if (!runs.length && !error) return null
+  async function rollback(r: EntRun) {
+    if (!window.confirm(`Remove everything this migration created in the ${r.env} entitlement database (${r.summary.records ?? 0} records)? Organizations and users that were already there stay.`)) return
+    setBusy(r.id)
+    setError(null)
+    try {
+      await post({ op: 'ent-rollback', run: r.id })
+      onChange()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div className="ce-box ce-sm ce-ent-runs">
+      {error ? <p className="mr-said mr-bad">{error}</p> : null}
+      {runs.map((r) => (
+        <div key={r.id} className="ce-ent-run">
+          <div>
+            <b>Entitlement database ({r.env})</b>{' '}
+            <span className={r.status === 'created' ? 'ce-good' : r.status === 'failed' ? 'ce-bad' : 'ce-muted'}>
+              {r.status === 'created' ? '✓ Created' : r.status === 'failed' ? '✕ Failed' : '↺ Rolled back'}
+            </span>{' '}
+            <span className="ce-muted">
+              {when(r.at)} by {r.byName || r.by || 'someone'}
+              {r.rolledBackAt ? ` · rolled back ${when(r.rolledBackAt)} by ${r.rolledBackBy ?? 'someone'}` : ''}
+            </span>
+            {admin && r.status === 'created' ? (
+              <button type="button" className="btn ce-sm" disabled={busy !== null} onClick={() => void rollback(r)}>
+                {busy === r.id ? 'Rolling back…' : 'Roll back'}
+              </button>
+            ) : null}
+          </div>
+          {r.status === 'failed' && r.error ? <div className="ce-bad">{r.error}</div> : null}
+          {r.summary.organization ? (
+            <div>
+              Organization #{r.summary.organization.id} {r.summary.organization.name}
+              {r.summary.organization.reused ? ' (already there)' : ''} ·{' '}
+              {(r.summary.accounts ?? []).map((a) => `#${a.id} ${a.name}: ${a.packages.join(', ')}, ${a.users} users${a.limited ? ', limits not written' : ''}`).join(' · ')}
+              {r.summary.users ? ` · users ${r.summary.users.created} new, ${r.summary.users.reused} already there${r.summary.users.skipped.length ? `, ${r.summary.users.skipped.length} skipped` : ''}` : ''}
+            </div>
+          ) : null}
+          {r.summary.rollback ? <div className="ce-muted">Removed {n(r.summary.rollback.removed)} rows{r.summary.rollback.kept.length ? `; kept: ${r.summary.rollback.kept.join(' ')}` : ''}</div> : null}
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -2629,7 +2721,7 @@ function MigrationPlanPopup({ subject: client, onClose, onRenamed }: { subject: 
                       <span className="ce-count" />
                       {rv ? (
                         <span className="ce-approved ce-sm" title={when(rv.at)}>
-                          ✓ {rv.status === 'built' ? 'Built (simulated)' : 'Approved'} by {rv.by}
+                          ✓ {rv.status === 'built' ? (rv.detail?.simulated === false ? 'Built' : 'Built (simulated)') : 'Approved'} by {rv.by}
                         </span>
                       ) : null}
                       <span title={sfBlock ?? `Confirm the ${SECTION_LABEL[sec]} is reviewed and ready to build`}>
@@ -2654,6 +2746,7 @@ function MigrationPlanPopup({ subject: client, onClose, onRenamed }: { subject: 
                 )
               })}
             </div>
+            <EntRuns clientId={client.id} admin={!!view?.admin} tick={tick} onChange={() => setTick((t) => t + 1)} />
             <div className="ce-scroll ce-plan-body">
               <PlanBody plan={plan} tab={tab} ctx={ctx} salesforce={view?.salesforce ?? []} sf={view?.sf ?? null} />
             </div>
@@ -3110,6 +3203,7 @@ function AccountPopup({ k, onClose }: { k: string; onClose: () => void }) {
             {a.entitlements.kind === '360' ? <Ent360View e={a.entitlements} /> : null}
             {a.entitlements.kind === 'classic' ? <EntClassicView e={a.entitlements} /> : null}
             {a.entitlements.kind === 'magnifier' ? <EntMagnifierView e={a.entitlements} reports={a.magnifierReports} /> : null}
+            {a.entitlements.kind === 'winmo' ? <EntWinmoView e={a.entitlements} /> : null}
           </>
         ) : !error ? (
           <p className="ce-muted">Loading…</p>
@@ -3233,6 +3327,36 @@ function EntClassicView({ e }: { e: EntClassic }) {
       </details>
       <p className="ce-muted">Classic has no category or product restrictions: media only. A publisher&apos;s media follow the properties it owns.</p>
     </>
+  )
+}
+
+/** Winmo, from Salesforce: Contacts (Winmo) and News (Edge), who has each, and the account's switches. */
+function EntWinmoView({ e }: { e: EntWinmo }) {
+  return (
+    <dl className="ce-dl">
+      <dt>Products</dt>
+      <dd>
+        {[e.products.contacts ? `Contacts (Winmo) · ${n(e.contactsUsers.length)} users` : null, e.products.edge ? `News (Edge) · ${n(e.edgeUsers.length)} users` : null].filter(Boolean).join('  ·  ') || '—'}
+      </dd>
+      <dt>Subscription</dt>
+      <dd>{[e.subType, e.region, e.contract.start || e.contract.end ? `${e.contract.start ?? '…'} to ${e.contract.end ?? '…'}` : null].filter(Boolean).join(' · ') || '—'}</dd>
+      <dt>Features</dt>
+      <dd>{e.features.length ? e.features.join(', ') : 'None'}</dd>
+      {e.addOns.length ? (
+        <>
+          <dt>Add-ons</dt>
+          <dd>{e.addOns.join(', ')}</dd>
+        </>
+      ) : null}
+      <dt>Admins</dt>
+      <dd>{n(e.admins.length)}</dd>
+      {e.downloads !== null ? (
+        <>
+          <dt>Downloads allowed</dt>
+          <dd>{e.downloads >= 999999 ? 'Unlimited' : n(e.downloads)}</dd>
+        </>
+      ) : null}
+    </dl>
   )
 }
 
