@@ -131,54 +131,69 @@ function Sources({ contact, onReady }: { contact: string; onReady: () => void })
     }
   }
 
+  /** One platform's head, progress or counts, and links: a tile, or one part of a shared one. */
+  const sourceBody = (s: Source) => {
+    const pct = s.total ? Math.round((100 * s.done) / s.total) : null
+    return (
+      <>
+        <div className="ce-source-head">
+          <Badge p={s.platform} />
+          {SNAPSHOT_ONLY[s.platform] ? <span className="ce-snaponly" title={`Refreshed from a laptop. Ask ${contact} if you need it refreshed.`}>Snapshot only</span> : null}
+          {s.refreshable && s.status !== 'running' ? (
+            <button type="button" className="btn ce-refresh" onClick={() => setConfirm(s.platform)}>
+              Refresh
+            </button>
+          ) : null}
+        </div>
+        {s.status === 'running' ? (
+          <div className="ce-progress">
+            <div className="ce-progress-step">{s.step ?? 'Working'}…</div>
+            <div className="ce-track">
+              <div className={`ce-bar${pct === null ? ' ce-indet' : ''}`} style={pct === null ? undefined : { width: `${Math.max(4, pct)}%` }} />
+            </div>
+          </div>
+        ) : s.status === 'empty' ? (
+          <div className="ce-source-meta">Not loaded yet.</div>
+        ) : (
+          <div className="ce-source-meta">
+            {s.counts ? (
+              <b>
+                {n(s.counts.accounts ?? 0)} accounts · {n(s.counts.users ?? 0)} users
+              </b>
+            ) : null}
+            <span>As of {when(s.loadedAt)}</span>
+            {s.status === 'failed' ? <span className="ce-bad">Last refresh failed: {s.error}</span> : null}
+            <a className="ce-csv" href={`/client-evaluation/users?platform=${s.platform}`} download title={`Every active ${PLATFORM_LABEL[s.platform]} user: name, email, account, username, created, last login (CSV)`}>
+              Active users ↓ CSV
+            </a>
+            {s.platform === '360' ? (
+              <a className="ce-csv" href="/client-evaluation/recent-logins" download title="360 users who logged in within 90 days, with the reporting profiles and reports they used in that time and their last report (Excel). Takes a minute.">
+                Recent Login Usage ↓
+              </a>
+            ) : null}
+          </div>
+        )}
+        {SNAPSHOT_ONLY[s.platform] ? <div className="ce-source-note">Ping {contact} to refresh.</div> : null}
+      </>
+    )
+  }
+
   return (
     <>
       <div className="ce-sources">
-        {(list ?? []).map((s) => {
-          const pct = s.total ? Math.round((100 * s.done) / s.total) : null
-          return (
-            <div key={s.platform} className={`ce-source ce-st-${s.status}`}>
-              <div className="ce-source-head">
-                <Badge p={s.platform} />
-                {SNAPSHOT_ONLY[s.platform] ? <span className="ce-snaponly" title={`Refreshed from a laptop. Ask ${contact} if you need it refreshed.`}>Snapshot only</span> : null}
-                {s.refreshable && s.status !== 'running' ? (
-                  <button type="button" className="btn ce-refresh" onClick={() => setConfirm(s.platform)}>
-                    Refresh
-                  </button>
-                ) : null}
-              </div>
-              {s.status === 'running' ? (
-                <div className="ce-progress">
-                  <div className="ce-progress-step">{s.step ?? 'Working'}…</div>
-                  <div className="ce-track">
-                    <div className={`ce-bar${pct === null ? ' ce-indet' : ''}`} style={pct === null ? undefined : { width: `${Math.max(4, pct)}%` }} />
-                  </div>
+        {/* Classic and Winmo share a tile, Classic on top (Scott, 3 December 2026), so the row is four tiles. */}
+        {(list ?? [])
+          .filter((s) => s.platform !== 'winmo' || !(list ?? []).some((x) => x.platform === 'classic'))
+          .map((s) => (s.platform === 'classic' ? [s, ...(list ?? []).filter((x) => x.platform === 'winmo')] : [s]))
+          .map((group) => (
+            <div key={group[0]!.platform} className={`ce-source${group.length > 1 ? ' ce-source-pair' : ''} ce-st-${group.some((x) => x.status === 'failed') ? 'failed' : group[0]!.status}`}>
+              {group.map((s) => (
+                <div key={s.platform} className="ce-source-part">
+                  {sourceBody(s)}
                 </div>
-              ) : s.status === 'empty' ? (
-                <div className="ce-source-meta">Not loaded yet.</div>
-              ) : (
-                <div className="ce-source-meta">
-                  {s.counts ? (
-                    <b>
-                      {n(s.counts.accounts ?? 0)} accounts · {n(s.counts.users ?? 0)} users
-                    </b>
-                  ) : null}
-                  <span>As of {when(s.loadedAt)}</span>
-                  {s.status === 'failed' ? <span className="ce-bad">Last refresh failed: {s.error}</span> : null}
-                  <a className="ce-csv" href={`/client-evaluation/users?platform=${s.platform}`} download title={`Every active ${PLATFORM_LABEL[s.platform]} user: name, email, account, username, created, last login (CSV)`}>
-                    Active users ↓ CSV
-                  </a>
-                  {s.platform === '360' ? (
-                    <a className="ce-csv" href="/client-evaluation/recent-logins" download title="360 users who logged in within 90 days, with the reporting profiles and reports they used in that time and their last report (Excel). Takes a minute.">
-                      Recent Login Usage ↓
-                    </a>
-                  ) : null}
-                </div>
-              )}
-              {SNAPSHOT_ONLY[s.platform] ? <div className="ce-source-note">Ping {contact} to refresh.</div> : null}
+              ))}
             </div>
-          )
-        })}
+          ))}
         {sf ? (
           <div className={`ce-source ce-st-${sf.status}`}>
             <div className="ce-source-head">

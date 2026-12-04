@@ -3027,3 +3027,7 @@ button.ce-pill { cursor: pointer; }
 .ce-ent-runs { margin: 8px 0; display: grid; gap: 6px; }
 .ce-ent-run > div:first-child { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .ce-step-notes { margin: 4px 0 0 18px; padding: 0; }
+/* Classic and Winmo in one tile (3 December 2026). */
+.ce-source-pair { gap: 0; }
+.ce-source-part { display: flex; flex-direction: column; gap: 6px; }
+.ce-source-part + .ce-source-part { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
