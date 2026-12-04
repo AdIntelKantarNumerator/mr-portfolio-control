@@ -27,7 +27,7 @@ import { PLATFORM_LABEL, parseMember, PLATFORMS, type Platform } from './types'
 
 type Progress = (step: string, done?: number, total?: number) => Promise<void>
 
-const ACCOUNT_ID_LABEL: Record<Platform, string> = { '360': '360 user set', classic: 'Classic account', magnifier: 'Magnifier account code' }
+const ACCOUNT_ID_LABEL: Record<Platform, string> = { '360': '360 user set', classic: 'Classic account', magnifier: 'Magnifier account code', winmo: 'Winmo (Salesforce account id)' }
 const BATCH = 100
 
 /** Give the core back: pause for as long as the last stretch of work took (at least 15 ms). */

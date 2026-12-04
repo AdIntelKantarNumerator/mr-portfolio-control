@@ -358,6 +358,8 @@ const PRELIM = /preliminary/i
 function legacyMedia(members: Legacy[]): Map<Platform, { media: Set<string>; restricted: boolean }> {
   const out = new Map<Platform, { media: Set<string>; restricted: boolean }>()
   for (const a of members) {
+    // Winmo sells contacts and news, not media: it has none to keep or lose.
+    if (a.ent.kind === 'winmo') continue
     const m = currentMedia(a.platform, a.ent as Ent360 | EntClassic | EntMagnifier)
     const x = out.get(a.platform) ?? out.set(a.platform, { media: new Set(), restricted: true }).get(a.platform)!
     for (const n of m.media) x.media.add(n)
@@ -592,6 +594,13 @@ function accountPlan(g: Group, i: number, ratings: Map<number, { nielsen: number
   }
   const concierge = has(/concierge/i)
   if (concierge) add('custom_concierge_requests', `Has ${concierge} today.`)
+  // Winmo (3 December 2026): Contacts is Commercial, whatever the Migration Account List says; its AI and CRM switches
+  // are Commercial's add-ons. Edge (News) has no Insights Studio package yet (Market + News is switched off).
+  const winmo = g.members.filter((a) => a.active && a.ent.kind === 'winmo').map((a) => a.ent).filter((e) => e.kind === 'winmo')
+  if (winmo.some((e) => e.products.contacts)) add('commercial', 'Has Winmo (Contacts) today.')
+  if (winmo.some((e) => e.features.includes('Winmo Answers'))) add('ai_assistant', 'Has Winmo Answers today.')
+  const crm = [...new Set(winmo.flatMap((e) => e.features.filter((f) => /export$/i.test(f))))]
+  if (crm.length) add('crm_integrations', `Has Winmo's ${crm.join(', ')} today.`)
 
   // Contract.
   const years = g.members.map((a) => (a.ent.kind === '360' ? a.ent.years : null)).filter((y): y is number => typeof y === 'number' && y > 0)
@@ -742,6 +751,8 @@ function usersPlan(people: PersonRow[], accounts: PlanAccount[], now: Date): Pla
     if (!p.active) create = { value: false, why: 'Inactive in every application.' }
     else if (p.lastSeen && p.lastSeen >= cutoff) create = { value: true, why: `Active; last login ${p.lastSeen}.` }
     else if (magnifier) create = { value: true, why: "Active in Magnifier, whose login record starts in September 2026, so a missing login is not held against them." }
+    // Winmo: Salesforce's "Platform Access: Winmo = Active" is the list of its users (Scott, 3 December 2026).
+    else if (live.some((a) => a.platform === 'winmo')) create = { value: true, why: 'Active Winmo user in Salesforce; Winmo has no login record to check.' }
     else if (p.lastSeen) create = { value: false, why: `No login since ${p.lastSeen}: not created unless confirmed.` }
     else create = { value: false, why: 'No login on record: not created unless confirmed.' }
     if (create.value && !account) create = { value: false, why: 'Their accounts are not part of the plan.' }
@@ -1531,6 +1542,9 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   }
   // Premium media they lack are neither gained nor lost, so they are not impact; the plan notes the rule instead.
   if (accounts.some((a) => a.packages.some((p) => p.key === 'ratings_us_linear_tv'))) notInV1.push('Ratings access by book and market is not carried by Insights Studio V1: ratings scope is set up separately.')
+  // Winmo's Edge (News): Insights Studio's Market + News package is switched off, so it has no home yet.
+  const edge = groups.flatMap((g) => g.members).filter((a) => a.active && a.ent.kind === 'winmo' && a.ent.products.edge)
+  if (edge.length) comingSoon.push(`Winmo: Edge (News) on ${edge.length === 1 ? edge[0]!.name : `${edge.length} accounts`} is not in Insights Studio yet (Market + News is switched off).`)
   if (workspaces.some((w) => w.sets.some((s) => s.set === 'markets'))) notInV1.push('Market lists are kept in workspaces, but Insights Studio does not apply workspace markets yet.')
 
   // Checklist.
@@ -1562,7 +1576,7 @@ export async function buildPlan(d: Database, clientId: string, opts: { depth: 'f
   if (!listRows.length) checklist.push('Not on the Migration Account List (no Salesforce account matched): its packages come from its platforms alone. Check whether it has ARR; accounts with none are removed from the list.')
   for (const x of [...new Set(rulesOf.flatMap((r) => r.caveats))]) checklist.push(x)
   // Where Salesforce (the list) and the platforms disagree, the list decides; say so, so someone checks it.
-  const LIST_FIELD = { '360': 'p360', classic: 'classic', magnifier: 'magnifier' } as const
+  const LIST_FIELD = { '360': 'p360', classic: 'classic', magnifier: 'magnifier', winmo: 'winmo' } as const
   groups.forEach((g) => {
     const rows = rowsOf(g)
     if (!rows.length) return

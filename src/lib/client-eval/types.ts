@@ -8,16 +8,17 @@ import type { SearchTierRow } from './search-tiers'
  * per platform and a one-line summary each writes for the table.
  */
 
-export type Platform = '360' | 'classic' | 'magnifier'
-export const PLATFORMS: Platform[] = ['360', 'classic', 'magnifier']
-export const PLATFORM_LABEL: Record<Platform, string> = { '360': '360', classic: 'Classic', magnifier: 'Magnifier' }
-export const isPlatform = (s: unknown): s is Platform => s === '360' || s === 'classic' || s === 'magnifier'
+/** winmo (3 December 2026): Winmo's entitlements, read from Salesforce (load-winmo.ts). */
+export type Platform = '360' | 'classic' | 'magnifier' | 'winmo'
+export const PLATFORMS: Platform[] = ['360', 'classic', 'magnifier', 'winmo']
+export const PLATFORM_LABEL: Record<Platform, string> = { '360': '360', classic: 'Classic', magnifier: 'Magnifier', winmo: 'Winmo' }
+export const isPlatform = (s: unknown): s is Platform => s === '360' || s === 'classic' || s === 'magnifier' || s === 'winmo'
 
 /**
  * Where each snapshot can be refreshed from. Classic's SQL Server does not let
  * the app in (Prod-SQL-nsg), so it is refreshed from Scott's laptop.
  */
-export const SNAPSHOT_ONLY: Record<Platform, boolean> = { '360': false, classic: true, magnifier: false }
+export const SNAPSHOT_ONLY: Record<Platform, boolean> = { '360': false, classic: true, magnifier: false, winmo: false }
 export const REFRESH_CONTACT = 'Scott Bernberg'
 
 /** "platform:account_id": an account on one platform, the unit the client list is built from. */
@@ -76,7 +77,26 @@ export interface EntMagnifier {
   reports: number
 }
 
-export type Entitlements = Ent360 | EntClassic | EntMagnifier
+/** Winmo, from Salesforce (load-winmo.ts): two products, Contacts (Winmo) and News (Edge), and the account's switches. */
+export interface EntWinmo {
+  kind: 'winmo'
+  contract: { start: string | null; end: string | null }
+  /** Salesforce's *S-Sub Type (Insider, Core, Starter, Pro...); mostly blank. */
+  subType: string | null
+  /** Winmo US / UK / Other Customer. */
+  region: string | null
+  products: { contacts: boolean; edge: boolean }
+  /** The users (Salesforce contact ids) with each product. */
+  contactsUsers: string[]
+  edgeUsers: string[]
+  admins: string[]
+  /** The account's feature switches (*F- fields), named. */
+  features: string[]
+  addOns: string[]
+  downloads: number | null
+}
+
+export type Entitlements = Ent360 | EntClassic | EntMagnifier | EntWinmo
 
 export interface AccountSnap {
   accountId: string

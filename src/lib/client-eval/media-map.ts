@@ -187,7 +187,7 @@ export interface MediaChange {
   restricted: boolean
 }
 
-const MAPS: Record<Platform, Record<string, GpcMedia[]>> = { '360': MEDIA_360, magnifier: MEDIA_MAGNIFIER, classic: MEDIA_CLASSIC }
+const MAPS: Record<Platform, Record<string, GpcMedia[]>> = { '360': MEDIA_360, magnifier: MEDIA_MAGNIFIER, classic: MEDIA_CLASSIC, winmo: {} }
 
 /** Today's media against GPC's: what stays, what drops, what is added. */
 export function mediaChange(platform: Platform, media: string[], restricted = true): MediaChange {

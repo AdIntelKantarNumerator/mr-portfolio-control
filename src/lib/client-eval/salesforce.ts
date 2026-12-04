@@ -15,7 +15,7 @@
  */
 import { and, eq, ilike, inArray, or, sql } from 'drizzle-orm'
 import type { Database } from '@/db/client'
-import { ceClients, cePlanEdits, ceSfAccounts, ceSfAi, ceSfLinks } from '@/db/schema'
+import { ceAccounts, ceClients, cePlanEdits, ceSfAccounts, ceSfAi, ceSfLinks } from '@/db/schema'
 import { accountRow, ACCOUNT_SELECT, looksLikeAccountId, sfConfigFromEnv, soql } from './sf-api'
 
 export interface SfRep {
@@ -91,7 +91,10 @@ async function index(d: Database): Promise<Index> {
   let rows: Row[] = []
   let links: Array<typeof ceSfLinks.$inferSelect> = []
   let ai: Array<typeof ceSfAi.$inferSelect> = []
+  let winmo: string[] = []
   try {
+    // Winmo accounts are Salesforce accounts (load-winmo.ts): their own records are read too.
+    winmo = (await d.select({ id: ceAccounts.accountId }).from(ceAccounts).where(eq(ceAccounts.platform, 'winmo'))).map((r) => r.id)
     rows = await d.select().from(ceSfAccounts).where(sql`jsonb_array_length(${ceSfAccounts.members}) > 0`)
     links = await d.select().from(ceSfLinks)
     ai = await d.select().from(ceSfAi).where(and(sql`${ceSfAi.sfdcId} IS NOT NULL`, eq(ceSfAi.rejected, false)))
@@ -105,7 +108,7 @@ async function index(d: Database): Promise<Index> {
     byId.set(a.sfdcId, a)
     for (const m of a.members) (byMember.get(m) ?? byMember.set(m, []).get(m)!).push(a)
   }
-  const missing = [...new Set([...links.map((l) => l.sfdcId), ...ai.map((a) => a.sfdcId!)])].filter((id) => !byId.has(id))
+  const missing = [...new Set([...links.map((l) => l.sfdcId), ...ai.map((a) => a.sfdcId!), ...winmo])].filter((id) => !byId.has(id))
   for (let i = 0; i < missing.length; i += 1000) for (const r of await d.select().from(ceSfAccounts).where(inArray(ceSfAccounts.sfdcId, missing.slice(i, i + 1000)))) byId.set(r.sfdcId, toAccount(r))
   cache = { at: Date.now(), byMember, byId, links: new Map(links.map((l) => [l.clientId, l])), ai: new Map(ai.map((a) => [a.clientId, a])) }
   return cache
@@ -113,19 +116,27 @@ async function index(d: Database): Promise<Index> {
 
 export const clearSfCache = () => (cache = null)
 
+/** A legacy account's Salesforce accounts: matched by the loader, or, for Winmo, the Salesforce account it is (load-winmo.ts). */
+function accountsOf(ix: Index, member: string): SfAccount[] {
+  const list = ix.byMember.get(member) ?? []
+  if (!member.startsWith('winmo:')) return list
+  const own = ix.byId.get(member.slice(6))
+  return own && !list.some((a) => a.sfdcId === own.sfdcId) ? [own, ...list] : list
+}
+
 const byArr = (a: SfAccount, b: SfAccount) => (b.arr ?? 0) - (a.arr ?? 0) || a.name.localeCompare(b.name)
 
 /** The Salesforce accounts matched automatically to any of these accounts ("platform:id"), largest ARR first. */
 export async function sfForMembers(d: Database, members: string[]): Promise<SfAccount[]> {
   const ix = await index(d)
   const seen = new Map<string, SfAccount>()
-  for (const m of members) for (const a of ix.byMember.get(m) ?? []) seen.set(a.sfdcId, a)
+  for (const m of members) for (const a of accountsOf(ix, m)) seen.set(a.sfdcId, a)
   return [...seen.values()].sort(byArr)
 }
 
 function matchOf(ix: Index, clientId: string, members: string[]): Omit<SfMatch, 'shared'> {
   const auto = new Map<string, SfAccount>()
-  for (const m of members) for (const a of ix.byMember.get(m) ?? []) auto.set(a.sfdcId, a)
+  for (const m of members) for (const a of accountsOf(ix, m)) auto.set(a.sfdcId, a)
   const autos = [...auto.values()].sort(byArr)
   const link = ix.links.get(clientId)
   if (link) {

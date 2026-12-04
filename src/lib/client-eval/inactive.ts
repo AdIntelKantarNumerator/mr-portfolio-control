@@ -21,7 +21,8 @@ import { memberKey, type Platform } from './types'
  * from 2025 (load-360.ts). Classic: its whole loginHistory. Magnifier: the SSO
  * pool, which Magnifier signs in through from 20 September 2026 (cognito-signins.ts).
  */
-export const LOGIN_FROM: Record<Platform, string | null> = { '360': '2025-01-01', classic: null, magnifier: '2026-09-20' }
+// Winmo: the same SSO pool (load-winmo.ts); Salesforce's own Winmo logins stopped in December 2025.
+export const LOGIN_FROM: Record<Platform, string | null> = { '360': '2025-01-01', classic: null, magnifier: '2026-09-20', winmo: '2026-09-20' }
 
 export interface InactiveAccount {
   platform: Platform

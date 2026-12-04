@@ -11,6 +11,8 @@ import { live360Configured } from '@/lib/import360/source'
 import { applySignins, cognitoConfig } from './cognito-signins'
 import { load360 } from './load-360'
 import { connectMagnifier, expireMagnifier, loadMagnifier, magnifierConfig } from './load-magnifier'
+import { loadWinmo } from './load-winmo'
+import { sfConfigFromEnv } from './sf-api'
 import { buildClients, markFailed, markReady, markRunning, progressWriter, saveSnapshot } from './store'
 import { PLATFORM_LABEL, REFRESH_CONTACT, SNAPSHOT_ONLY, type Platform } from './types'
 
@@ -18,6 +20,7 @@ export function canRefreshHere(p: Platform): boolean {
   if (SNAPSHOT_ONLY[p]) return false
   if (p === '360') return live360Configured()
   if (p === 'magnifier') return magnifierConfig() !== null
+  if (p === 'winmo') return sfConfigFromEnv() !== null
   return false
 }
 
@@ -35,7 +38,11 @@ async function run(p: Platform, by: string | null) {
   try {
     let snap
     if (p === '360') snap = await load360(progress)
-    else {
+    else if (p === 'winmo') {
+      snap = await loadWinmo(sfConfigFromEnv()!, progress)
+      // Salesforce's Winmo logins stopped in December 2025: the SSO pool's last sign-ins, by email, replace them.
+      await applySignins(db, snap.users, progress).catch((err) => console.error('[client-eval] SSO sign-ins', err))
+    } else {
       const conn = await connectMagnifier(magnifierConfig()!)
       try {
         snap = await loadMagnifier(conn, progress)

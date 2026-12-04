@@ -394,6 +394,7 @@ export async function deckData(scope: DeckScope, progress: Progress, opts: { foc
     const media = new Set<string>()
     let restricted = true
     for (const a of accts) {
+      if ((a.entitlements as { kind?: string }).kind === 'winmo') continue
       const m = currentMedia(p, a.entitlements as Ent360 | EntClassic | EntMagnifier)
       for (const x of m.media) media.add(x)
       if (!m.restricted) restricted = false
